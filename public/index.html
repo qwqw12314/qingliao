@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0e1116">
+<title>轻聊</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon192.png">
+<link rel="stylesheet" href="style.css">
+<script src="qrcode.min.js"></script>
+<script src="jsQR.js"></script>
+</head>
+<body>
+<div id="app">
+
+  <!-- 登录 / 注册 -->
+  <section class="screen" id="s-auth">
+    <div class="auth">
+      <div class="logo">💬</div>
+      <h1>轻聊</h1>
+      <p class="sub">轻量的即时通讯</p>
+      <div id="srvStatus" class="srv"><span class="sdot"></span><span id="srvText">服务器检测中…</span></div>
+      <div class="tabs" id="authTabs">
+        <button class="tab on" data-t="login">登录</button>
+        <button class="tab" data-t="reg">注册</button>
+      </div>
+      <form id="f-login">
+        <input id="li-user" placeholder="用户名" autocomplete="username" required>
+        <input id="li-pass" type="password" placeholder="密码" autocomplete="current-password" required>
+        <button class="primary" type="submit">登 录</button>
+      </form>
+      <form id="f-reg" hidden>
+        <input id="rg-user" placeholder="用户名 (2-20 位字母/数字/下划线)" required>
+        <input id="rg-nick" placeholder="昵称 (可留空)">
+        <input id="rg-pass" type="password" placeholder="密码 (至少 4 位)" required>
+        <button class="primary" type="submit">注 册</button>
+      </form>
+      <p id="authErr" class="err"></p>
+    </div>
+  </section>
+
+  <!-- 主界面：会话列表 -->
+  <section class="screen" id="s-main" hidden>
+    <header class="topbar">
+      <span id="srvDot" class="sdot sdot-top" title="服务器状态"></span>
+      <h2 id="mainTitle">微信</h2>
+      <div class="topbtns">
+        <button id="btnAddFriend" title="添加好友">＋</button>
+      </div>
+    </header>
+    <div class="page" id="page-chat"><div id="listChat" class="list"></div></div>
+    <div class="page" id="page-contacts" hidden><div id="listContacts" class="list"></div></div>
+    <div class="page" id="page-discover" hidden><div id="listMoments" class="list"></div></div>
+    <div class="page" id="page-me" hidden><div id="mePage" class="list"></div></div>
+    <nav class="tabbar">
+      <span class="tab-slider"></span>
+      <button class="tbitem on" data-t="chat"><span class="tbicon">💬</span><span class="tblabel">微信</span></button>
+      <button class="tbitem" data-t="contacts"><span class="tbicon">👥</span><span class="tblabel">通讯录</span></button>
+      <button class="tbitem" data-t="discover"><span class="tbicon">🧭</span><span class="tblabel">发现</span></button>
+      <button class="tbitem" data-t="me"><span class="tbicon">👤</span><span class="tblabel">我</span></button>
+    </nav>
+  </section>
+
+  <!-- 会话 -->
+  <section class="screen" id="s-chat" hidden>
+    <header class="topbar">
+      <button id="chatBack" class="back">‹</button>
+      <h2 id="chatTitle"></h2>
+      <div class="topbtns" id="chatActions"></div>
+    </header>
+    <div id="msgs" class="msgs"></div>
+    <div id="emojiPanel" class="emoji" hidden></div>
+    <footer class="inputbar">
+      <button id="btnAttach" title="发送文件">📎</button>
+      <button id="btnVoice" title="语音">🎤</button>
+      <button id="btnEmoji" title="表情">😊</button>
+      <input id="msgInput" placeholder="说点什么…" autocomplete="off">
+      <button id="btnSend" class="primary">发送</button>
+    </footer>
+    <input type="file" id="filePick" hidden>
+  </section>
+
+  <!-- 通话 -->
+  <section class="screen" id="s-call" hidden>
+    <video id="vRemote" autoplay playsinline></video>
+    <video id="vLocal" autoplay muted playsinline></video>
+    <div id="callInfo"><div id="callName"></div><div id="callStatus"></div></div>
+    <div id="callBtns">
+      <button id="btnMute" title="麦克风">🎤</button>
+      <button id="btnCam" title="摄像头">📷</button>
+      <button id="btnHangup" class="hangup" title="挂断">✕</button>
+    </div>
+  </section>
+
+</div>
+
+<!-- 来电弹窗 -->
+<div id="incoming" class="modal" hidden>
+  <div class="modal-card">
+    <div class="call-avatar" id="inAvatar">👤</div>
+    <div class="call-t" id="inName"></div>
+    <div class="call-s" id="inKind"></div>
+    <div class="row">
+      <button id="inReject" class="ghost">拒 绝</button>
+      <button id="inAccept" class="primary">接 通</button>
+    </div>
+  </div>
+</div>
+
+<!-- 通用弹窗 -->
+<div id="modal" class="modal" hidden>
+  <div class="modal-card" id="modalCard"></div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
