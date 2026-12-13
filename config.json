@@ -1,0 +1,14 @@
+{
+  "app_version": "1.0.9",
+  "app_name": "轻聊",
+  "update_note": "新增支付密码：设置后转账、发红包、扫码付款需验证6位密码",
+  "apk_url": "/qingliao.apk",
+  "admin_usernames": ["admin", "mlml"],
+  "new_user_bonus": 20,
+  "notice": {
+    "id": "20261213001",
+    "title": "🎉 欢迎使用轻聊",
+    "content": "轻聊已上线！支持好友私聊、群聊、图片和文件发送、一对一语音/视频通话。\n\n有任何问题或想加的功能，直接跟开发者说。",
+    "time": "2026-12-13"
+  }
+}
