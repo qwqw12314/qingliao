@@ -2,6 +2,12 @@
 
 一个功能完整的 PWA 即时通讯应用。可安装到手机桌面，也可打包为 Android APK。
 
+## 📥 下载安装
+
+**Android APK（v1.0.9）**：[点此下载](https://github.com/qwqw12314/qingliao/raw/main/qingliao-v1.0.9.apk)
+
+安装后需允许「安装未知应用」。APK 内绑定的是部署服务器地址；若服务器地址变更需重新打包。
+
 ## 功能
 
 - 账号注册 / 登录（密码 scrypt 加盐哈希 + token 认证）
