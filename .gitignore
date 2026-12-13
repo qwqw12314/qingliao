@@ -1,0 +1,18 @@
+# 轻聊后端与前端源码
+node_modules/
+data/
+ai-config.json
+
+# APK 签名密钥与编译中间产物（安全：私钥不入库）
+apk/release.keystore
+apk/*.apk
+apk/build/
+apk/classes.dex
+apk/compiled.zip
+apk/flat/
+apk/app-unsigned.apk
+public/qingliao.apk
+
+# 系统
+.DS_Store
+*.log
