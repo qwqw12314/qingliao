@@ -1,5 +1,6 @@
 // 轻聊 前端 — 单文件应用
 'use strict';
+const SERVER_VERSION = '1.4.0'; // 与 config.json app_version 同步；变更时更新此值触发老用户更新提示
 const $ = s => document.querySelector(s);
 const S = {
   token: localStorage.getItem('ql_token') || null,
@@ -21,7 +22,9 @@ const fileUrl = id => `/files/${id}?token=${encodeURIComponent(S.token)}`;
 const av = (u, big) => {
   const el = document.createElement('div');
   el.className = 'avatar' + (big ? ' big' : '');
-  if (u.isAI) el.textContent = '🤖';
+  if (u.isOfficial) { el.textContent = '📢'; el.style.background = '#07c160'; }
+  else if (u.isAIAssist) { el.textContent = '🤖'; el.style.background = '#4f8cff'; }
+  else if (u.isAI) { el.textContent = '📢'; el.style.background = '#07c160'; }
   else if (u.avatar) el.innerHTML = `<img src="${fileUrl(u.avatar)}" alt="">`;
   else el.textContent = (u.nickname || '👤').slice(0, 1);
   return el;
@@ -136,13 +139,18 @@ $('#f-reg').onsubmit = async e => {
     });
     S.token = j.token; localStorage.setItem('ql_token', j.token);
     S.me = j.user; noteUsers([j.user]);
-    await enter();
+    if (j.user.activated) await enter(); else startActivation();
   } catch (err) { $('#authErr').textContent = err.message; }
 };
-async function enter() {
+async function enter(opts) {
   reportLog('login', '登录成功 user=' + (S.me ? S.me.username : '?'));
   get('/api/paypass/status').then(j => { S.payEnabled = j.enabled; }).catch(() => {});
   connectWS();
+  // 老用户：每个新版本首次登录显示全屏更新提示
+  if (!(opts && opts.skipUpdate) && S.me && S.me.activated) {
+    const seen = localStorage.getItem('ql_upd_seen') || '';
+    if (seen !== String(SERVER_VERSION)) { startUpdatePrompt(); return; }
+  }
   show('s-main');
 }
 function doLogout() {
@@ -164,6 +172,14 @@ function connectWS() {
 }
 function relay(to, data) { if (S.ws?.readyState === 1) S.ws.send(JSON.stringify({ t: 'relay', to, data })); }
 
+function qtoast(msg, ms) {
+  let t = document.getElementById('qtoast');
+  if (!t) { t = document.createElement('div'); t.id = 'qtoast'; t.className = 'qtoast'; document.body.append(t); }
+  t.textContent = msg;
+  requestAnimationFrame(() => t.classList.add('show'));
+  clearTimeout(t.__timer);
+  t.__timer = setTimeout(() => t.classList.remove('show'), ms || 3000);
+}
 function handleWS(m) {
   if (m.t === 'hello') { S.online = new Set(m.online.filter(x => x !== m.me)); return; }
   if (m.t === 'presence') {
@@ -173,6 +189,16 @@ function handleWS(m) {
   }
   if (m.t === 'group-updated') { if (!$('#s-main').hidden) refreshMain(); return; }
   if (m.t === 'msg') { onIncoming(m.msg); return; }
+  if (m.t === 'money') {
+    // 实时到账：立即刷新余额并提示，无需退出重进
+    refreshMe().then(() => {
+      if (!$('#page-me').hidden) renderMe();
+      if (!$('#s-service').hidden) renderService();
+    });
+    if (!$('#s-main').hidden) refreshMain();
+    qtoast(`💰 收到 ${m.fromName || '好友'} 转账 ${m.amount} 元，已到账`, 4000);
+    return;
+  }
   if (m.t === 'relay') { onRelay(m.from, m.data); return; }
 }
 function onIncoming(msg) {
@@ -236,6 +262,13 @@ function renderChat() {
     const row = document.createElement('div'); row.className = 'row-item';
     const mid = document.createElement('div'); mid.className = 'ri-mid';
     const nm = document.createElement('div'); nm.className = 'ri-name'; nm.textContent = it.name;
+    if (it.peer && it.peer.isOfficial) {
+      const tag = document.createElement('span'); tag.className = 'off-tag'; tag.textContent = '公众号';
+      nm.append(tag);
+    } else if (it.peer && it.peer.isAIAssist) {
+      const tag = document.createElement('span'); tag.className = 'ai-tag'; tag.textContent = 'AI';
+      nm.append(tag);
+    }
     const ls = document.createElement('div'); ls.className = 'ri-last'; ls.textContent = it.sub;
     mid.append(nm, ls);
     const right = document.createElement('div'); right.className = 'ri-right';
@@ -271,8 +304,16 @@ function renderContacts() {
     const a = av(f);
     const d = document.createElement('span'); d.className = 'dot ' + (f.online ? '' : 'off'); a.append(d);
     const mid = document.createElement('div'); mid.className = 'ri-mid';
-    mid.innerHTML = `<div class="ri-name"></div><div class="ri-last">${f.online ? '在线' : '离线'}</div>`;
+    const subText = f.isOfficial ? '官方公众号' : (f.isAIAssist ? 'AI 助手 · 可查账号信息' : (f.status ? escapeHtml(f.status) : (f.online ? '在线' : '离线')));
+    mid.innerHTML = `<div class="ri-name"></div><div class="ri-last">${subText}</div>`;
     mid.querySelector('.ri-name').textContent = f.nickname;
+    if (f.isOfficial) {
+      const tag = document.createElement('span'); tag.className = 'off-tag'; tag.textContent = '公众号';
+      mid.querySelector('.ri-name').append(tag);
+    } else if (f.isAIAssist) {
+      const tag = document.createElement('span'); tag.className = 'ai-tag'; tag.textContent = 'AI';
+      mid.querySelector('.ri-name').append(tag);
+    }
     row.append(a, mid);
     row.onclick = () => openDM(f);
     box.append(row);
@@ -286,9 +327,13 @@ function renderMe() {
   const head = document.createElement('div'); head.className = 'me-head';
   const a = av(me); a.style.cssText = 'width:60px;height:60px;font-size:26px';
   const info = document.createElement('div'); info.className = 'me-info';
-  info.innerHTML = `<div class="ri-name" style="font-size:18px"></div><div class="ri-last">@${escapeHtml(me.username)}</div><div class="me-balance">💰 ${balText}</div>`;
-  info.querySelector('.ri-name').textContent = me.nickname;
-  head.append(a, info);
+  const statusHtml = me.status ? `<span class="me-status-tag">${escapeHtml(me.status)}</span>` : '';
+  info.innerHTML = `<div class="ri-name" style="font-size:18px">${statusHtml}</div><div class="ri-last">微信号：${escapeHtml(me.username)}</div><div class="me-balance">💰 ${balText}</div>`;
+  info.querySelector('.ri-name').appendChild(document.createTextNode(me.nickname || ''));
+  const stBtn = document.createElement('button'); stBtn.className = 'me-status-btn';
+  stBtn.textContent = me.status ? '✏️ 改状态' : '＋ 状态';
+  stBtn.onclick = () => statusModal();
+  head.append(a, info, stBtn);
   box.append(head);
   const ppRow = document.createElement('div'); ppRow.className = 'me-item';
   ppRow.innerHTML = `<span class="me-ico">🔐</span><span class="me-label">支付密码</span><span class="me-arrow pp-status">查询中…</span>`;
@@ -296,13 +341,20 @@ function renderMe() {
   box.append(ppRow);
   get('/api/paypass/status').then(j => { ppRow.querySelector('.pp-status').textContent = j.enabled ? '已设置 ›' : '未设置 ›'; }).catch(() => { ppRow.querySelector('.pp-status').textContent = '›'; });
   const items = [
+    { icon: '🏢', label: '企业版（工作台/通讯录）', fn: () => openEnterprise() },
+    { icon: '🟢', label: '服务', fn: () => openService('home') },
+    { icon: '📶', label: '连接设置（局域网/公网）', fn: () => networkModal() },
+    { icon: '🔵', label: '蓝牙聊天（免网络）', fn: () => openBluetooth() },
     { icon: '💳', label: '我的收款码', fn: () => showQrModal() },
     { icon: '📷', label: '扫一扫', fn: () => scanQrModal() },
     { icon: '✍️', label: '发动态', fn: () => composeModal() },
     { icon: '✨', label: '界面外观（液态玻璃）', fn: () => askLiquidGlass(() => renderMe()) },
     { icon: '👤', label: '个人设置', fn: () => profileModal() },
   ];
-  if (isAdmin) items.splice(0, 0, { icon: '👑', label: '管理员发钱', fn: () => profileModal() });
+  if (isAdmin) {
+    items.splice(0, 0, { icon: '👑', label: '管理员发钱', fn: () => profileModal() });
+    items.splice(1, 0, { icon: '📢', label: '公众号群发', fn: () => broadcastModal() });
+  }
   for (const it of items) {
     const row = document.createElement('div'); row.className = 'me-item';
     row.innerHTML = `<span class="me-ico">${it.icon}</span><span class="me-label">${it.label}</span><span class="me-arrow">›</span>`;
@@ -314,6 +366,209 @@ function renderMe() {
   logout.onclick = () => doLogout();
   box.append(logout);
 }
+
+// ===== 微信风格服务页 =====
+let svcPage = 'home';
+function openService(page) {
+  svcPage = page || 'home';
+  show('s-service');
+  renderService();
+}
+function svcHeader(title, right) {
+  $('#svcTitle').textContent = title;
+  $('#svcActions').innerHTML = right || '';
+}
+function renderService() {
+  const body = $('#svcBody');
+  body.innerHTML = '';
+  if (svcPage === 'home') return svcHome(body);
+  if (svcPage === 'wallet') return svcWallet(body);
+  if (svcPage === 'recharge') return svcRecharge(body);
+  if (svcPage === 'bills') return svcBills(body);
+  if (svcPage === 'utilities') return svcUtilities(body);
+  if (svcPage === 'balance') return svcBalance(body);
+  if (svcPage === 'lqt') return svcLqt(body);
+}
+function svcHome(body) {
+  svcHeader('服务', '···');
+  const head = document.createElement('div'); head.className = 'svc-head';
+  head.innerHTML = `<div class="svc-head-row">
+    <button class="svc-head-btn" id="svc-pay"><span class="ic">▣</span><span>收付款</span></button>
+    <button class="svc-head-btn" id="svc-wallet"><span class="ic">▤</span><span>钱包</span></button>
+  </div>`;
+  body.append(head);
+  $('#svc-pay').onclick = () => showQrModal();
+  $('#svc-wallet').onclick = () => openService('wallet');
+
+  const card1 = document.createElement('div'); card1.className = 'svc-card';
+  card1.innerHTML = `<div class="svc-sec-title">生活服务</div>
+    <div class="svc-grid" id="grid-life"></div>`;
+  body.append(card1);
+  const life = [
+    { ic: '📱', t: '手机充值', p: 'recharge' }, { ic: '✅', t: '生活缴费', p: 'utilities' },
+    { ic: '🏙️', t: '城市服务', p: 'utilities' }, { ic: '🏥', t: '医疗健康', p: 'utilities' },
+  ];
+  fillGrid($('#grid-life'), life);
+
+  const card2 = document.createElement('div'); card2.className = 'svc-card';
+  card2.innerHTML = `<div class="svc-sec-title">交通出行</div><div class="svc-grid" id="grid-traffic"></div>`;
+  body.append(card2);
+  fillGrid($('#grid-traffic'), [{ ic: '🚄', t: '出行服务', p: 'utilities' }]);
+
+  const card3 = document.createElement('div'); card3.className = 'svc-card';
+  card3.innerHTML = `<div class="svc-sec-title">购物消费</div><div class="svc-grid" id="grid-shop"></div>`;
+  body.append(card3);
+  fillGrid($('#grid-shop'), [{ ic: '🛒', t: '京东购物', p: 'utilities' }, { ic: '🧧', t: '拼多多', p: 'utilities' }]);
+}
+function fillGrid(el, items) {
+  for (const it of items) {
+    const b = document.createElement('button'); b.className = 'svc-item';
+    b.innerHTML = `<span class="ic">${it.ic}</span><span>${it.t}</span>`;
+    b.onclick = () => openService(it.p);
+    el.append(b);
+  }
+}
+function svcWallet(body) {
+  svcHeader('钱包', '<button id="w-bills" style="color:#333;font-size:15px">账单</button>');
+  $('#w-bills').onclick = () => openService('bills');
+  const rows = [
+    { ic: '💰', t: '零钱', sub: true, p: 'balance' }, { ic: '📈', t: '零钱通', p: 'lqt' },
+    { ic: '💳', t: '银行卡', p: null },
+    { ic: '👨‍👩‍👧', t: '亲属卡', p: null }, { ic: '🛡️', t: '支付分', p: null },
+    { ic: '🎧', t: '客服中心', p: null },
+  ];
+  const card = document.createElement('div'); card.className = 'svc-card'; card.style.marginTop = '12px';
+  rows.forEach((r, i) => {
+    if (i === 3) { const gap = document.createElement('div'); gap.style.height = '10px'; card.append(gap); }
+    const row = document.createElement('div'); row.className = 'svc-list-row';
+    row.innerHTML = `<span class="ic">${r.ic}</span><span class="val">${r.t}</span><span class="arrow">›</span>`;
+    if (r.p) row.onclick = () => openService(r.p);
+    card.append(row);
+  });
+  body.append(card);
+  const info = document.createElement('div'); info.style.cssText = 'text-align:center;color:#576b95;font-size:14px;padding:24px'; info.textContent = '身份信息';
+  body.append(info);
+}
+function svcBalance(body) {
+  svcHeader('零钱', '');
+  const me = S.me;
+  const bal = me.balance === -1 ? '∞ 无限' : ((me.balance || 0) + ' 元');
+  const card = document.createElement('div'); card.className = 'svc-card'; card.style.textAlign = 'center';
+  card.innerHTML = `<div style="font-size:14px;color:#888;padding:20px 0 8px">零钱余额</div><div style="font-size:38px;color:#07c160;font-weight:700;padding-bottom:24px">${bal}</div>`;
+  body.append(card);
+  const c2 = document.createElement('div'); c2.className = 'svc-card';
+  c2.innerHTML = `<div class="svc-list-row" id="bf-pay"><span class="ic">🔐</span><span class="val">支付密码</span><span class="arrow">›</span></div>`;
+  body.append(c2);
+  $('#bf-pay').onclick = () => payPassModal();
+}
+async function svcLqt(body) {
+  svcHeader('零钱通', '');
+  let d = {};
+  try { d = await get('/api/lqt'); } catch (e) { body.innerHTML = '<div class="sec">加载失败：' + escapeHtml(e.message) + '</div>'; return; }
+  const bal = d.balance || 0;
+  const wrap = document.createElement('div');
+  wrap.innerHTML = `
+    <div class="svc-green-hero" style="min-height:auto;padding:26px 18px 30px">
+      <div style="text-align:center;font-size:14px;color:rgba(255,255,255,.85)">总金额（元）</div>
+      <div style="text-align:center;font-size:40px;font-weight:700;padding:6px 0">${bal}</div>
+      <div style="text-align:center;font-size:13px;color:rgba(255,255,255,.85)">昨日收益 +${d.yesterday || 0} 元 · 累计收益 ${d.totalIncome || 0} 元</div>
+    </div>
+    <div class="svc-bill-panel" style="margin-top:-14px">
+      <div style="display:flex;gap:12px">
+        <button class="primary" id="lqt-in" style="flex:1">存入</button>
+        <button class="ghost" id="lqt-out" style="flex:1">取出</button>
+      </div>
+      <div class="svc-sec-title" style="margin-top:22px">收益明细</div>
+      <div id="lqt-logs"></div>
+    </div>`;
+  body.append(wrap);
+  const doChange = async dir => {
+    const amount = prompt(dir === 'in' ? '存入金额（元）：' : '取出金额（元）：');
+    if (!amount || !/^\d+$/.test(amount) || +amount <= 0) { alert('请输入正确金额'); return; }
+    let payPass = '';
+    if (S.payEnabled) { payPass = prompt('请输入支付密码（6位）') || ''; }
+    try {
+      await post('/api/lqt/change', { dir, amount: +amount, payPass });
+      refreshMe(); openService('lqt'); alert((dir === 'in' ? '存入' : '取出') + '成功 ' + amount + ' 元');
+    } catch (e) { alert(e.message); }
+  };
+  $('#lqt-in').onclick = () => doChange('in');
+  $('#lqt-out').onclick = () => doChange('out');
+  const logsBox = $('#lqt-logs');
+  if (!d.logs || !d.logs.length) logsBox.innerHTML = '<div style="text-align:center;color:#aaa;padding:20px">暂无明细，先存点钱吧</div>';
+  else for (const l of d.logs) {
+    const row = document.createElement('div'); row.className = 'svc-list-row';
+    row.innerHTML = `<span class="ic">${l.type === 'in' ? '📥' : '📤'}</span><span class="val">${l.note || (l.type === 'in' ? '存入' : '取出')}<div class="ri-last" style="font-size:12px">${fmtTime(l.created)}</div></span><span style="color:${l.type === 'in' ? '#07c160' : '#fa5151'}">${l.type === 'in' ? '+' : '-'}${l.amount}</span>`;
+    logsBox.append(row);
+  }
+}
+function svcBills(body) {
+  svcHeader('账单', '');
+  const card = document.createElement('div'); card.className = 'svc-card';
+  card.innerHTML = `<div style="text-align:center;color:#888;padding:40px 0">暂无账单记录</div>`;
+  body.append(card);
+}
+function svcRecharge(body) {
+  svcHeader('手机充值', '');
+  const hero = document.createElement('div'); hero.className = 'svc-green-hero';
+  hero.innerHTML = `<div class="hero-title">手机充值</div>`;
+  body.append(hero);
+  const panel = document.createElement('div'); panel.className = 'svc-bill-panel';
+  panel.innerHTML = `<div style="background:#fff;border-radius:12px;border:1px solid #eee;padding:16px;display:flex;align-items:center;gap:10px">
+      <input type="tel" id="rc-phone" class="svc-input" style="border:0;background:transparent;padding:0;flex:1" placeholder="请输入手机号码" maxlength="11">
+      <span style="font-size:22px;color:#aaa">✏️</span>
+    </div>
+    <div class="svc-sec-title" style="margin-top:22px">充话费</div>
+    <div class="svc-amounts" id="rc-amounts"></div>
+    <button class="svc-pay-btn" id="rc-pay" disabled>确认充值</button>
+    <div style="text-align:center;color:#576b95;font-size:14px;padding:6px">更多服务</div>`;
+  body.append(panel);
+  const amounts = [50, 100, 200, 300, 500];
+  let selected = 0;
+  const box = $('#rc-amounts');
+  amounts.forEach(a => {
+    const b = document.createElement('button'); b.className = 'svc-amount'; b.textContent = a + '元';
+    b.onclick = () => { selected = a; box.querySelectorAll('.svc-amount').forEach(x => x.classList.remove('sel')); b.classList.add('sel'); $('#rc-pay').disabled = false; };
+    box.append(b);
+  });
+  $('#rc-pay').onclick = async () => {
+    const phone = $('#rc-phone').value.trim();
+    if (!/^1\d{10}$/.test(phone)) { alert('请输入正确的 11 位手机号'); return; }
+    if (!selected) { alert('请选择充值金额'); return; }
+    let payPass = '';
+    if (S.payEnabled) { payPass = prompt('请输入支付密码（6位）') || ''; }
+    try {
+      await post('/api/recharge', { phone, amount: selected, payPass });
+      refreshMe(); alert('充值成功：' + phone + ' 充值 ' + selected + ' 元');
+      openService('home');
+    } catch (e) { alert(e.message); }
+  };
+}
+function svcUtilities(body) {
+  svcHeader('生活缴费', '');
+  const hero = document.createElement('div'); hero.className = 'svc-green-hero';
+  hero.innerHTML = `<div class="hero-title">生活缴费</div><div style="text-align:center;color:rgba(255,255,255,.6);font-size:60px">🛋️</div>`;
+  body.append(hero);
+  const panel = document.createElement('div'); panel.className = 'svc-bill-panel';
+  panel.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
+      <span style="font-size:18px">新增缴费</span><span style="color:#576b95">肇庆市 ∨</span>
+    </div>
+    <div class="svc-grid g3" id="ut-grid"></div>`;
+  body.append(panel);
+  const items = [
+    { ic: '🚗', t: '车险', badge: '双12优惠' }, { ic: '⚡', t: '电费' }, { ic: '💧', t: '水费' },
+    { ic: '🔥', t: '燃气费' }, { ic: '☎️', t: '固话费' }, { ic: '🌐', t: '宽带费' },
+    { ic: '📺', t: '有线电视' },
+  ];
+  const grid = $('#ut-grid');
+  for (const it of items) {
+    const b = document.createElement('button'); b.className = 'svc-item';
+    b.innerHTML = (it.badge ? `<span class="svc-badge">${it.badge}</span>` : '') + `<span class="ic">${it.ic}</span><span>${it.t}</span>`;
+    b.onclick = () => alert(it.t + '：演示功能，暂未开通');
+    grid.append(b);
+  }
+}
+$('#svcBack').onclick = () => { if (svcPage === 'home') { show('s-main'); renderMe(); } else openService('home'); };
 function openDM(user) {
   noteUsers([user]);
   openConv({ kind: 'dm', id: dmKey(S.me.id, user.id), title: user.nickname, peer: user });
@@ -344,6 +599,19 @@ async function openConv(it) {
 function renderChatHead() {
   $('#chatTitle').textContent = S.conv.title;
   const acts = $('#chatActions'); acts.innerHTML = '';
+  const peer = S.conv.peer;
+  if (peer && peer.isOfficial) {
+    const tag = document.createElement('span'); tag.className = 'off-tag'; tag.textContent = '公众号';
+    $('#chatTitle').append(tag);
+    renderOffMenu();
+    return;
+  }
+  $('#offMenu').hidden = true;
+  if (peer && peer.isAIAssist) {
+    const tag = document.createElement('span'); tag.className = 'ai-tag'; tag.textContent = 'AI';
+    $('#chatTitle').append(tag);
+    return;
+  }
   if (S.conv.kind === 'dm' && S.conv.peer) {
     const bt = document.createElement('button'); bt.textContent = '💰'; bt.title = '转账'; bt.onclick = () => transferModal();
     const br = document.createElement('button'); br.textContent = '🧧'; br.title = '发红包'; br.onclick = () => redpacketModal();
@@ -354,6 +622,22 @@ function renderChatHead() {
     const br = document.createElement('button'); br.textContent = '🧧'; br.title = '发红包'; br.onclick = () => redpacketModal();
     const b = document.createElement('button'); b.textContent = '👥'; b.title = '群管理'; b.onclick = () => groupModal();
     acts.append(br, b);
+  }
+}
+// 公众号底部菜单
+async function renderOffMenu() {
+  const bar = $('#offMenu');
+  bar.hidden = false; bar.innerHTML = '';
+  let menu = [
+    { key: '最新公告', text: '最新公告' },
+    { key: '使用帮助', text: '使用帮助' },
+    { key: '联系客服', text: '联系客服' },
+  ];
+  try { const j = await get('/api/official/menu'); if (j.menu && j.menu.length) menu = j.menu; } catch {}
+  for (const m of menu) {
+    const b = document.createElement('button'); b.className = 'off-menu-btn'; b.textContent = m.text;
+    b.onclick = () => { $('#msgInput').value = m.text; sendText(); };
+    bar.append(b);
   }
 }
 
@@ -453,15 +737,61 @@ $('#filePick').onchange = async e => {
     S.sent.add(mj.msg.id); onIncoming(mj.msg);
   } catch (err) { alert('上传失败：' + err.message); }
 };
-// 表情
+// 表情 / 表情包
 const EMOJIS = ['😀','😂','🥲','😍','🤔','😎','🥺','😭','😅','🙂','😉','🤗','🙄','😤','🤡','👻','💀','👍','👎','👏','🙏','💪','🤝','👀','❤️','🔥','✨','🎉','💯','☕','🍜','🎂','⚽','🌙','☀️','🍀','🎵'];
 const epan = $('#emojiPanel');
-for (const em of EMOJIS) {
-  const b = document.createElement('button'); b.textContent = em;
-  b.onclick = () => { $('#msgInput').value += em; $('#msgInput').focus(); };
-  epan.append(b);
+let stickerList = [], stickerLoaded = false;
+function renderEmojiPanel(mode) {
+  const body = $('#epBody'); body.innerHTML = '';
+  if (mode === 'emoji') {
+    for (const em of EMOJIS) {
+      const b = document.createElement('button'); b.textContent = em;
+      b.onclick = () => { $('#msgInput').value += em; $('#msgInput').focus(); };
+      body.append(b);
+    }
+  } else {
+    body.className = 'ep-body stickers';
+    if (!stickerLoaded) {
+      get('/api/stickers').then(j => { stickerList = j.stickers || []; stickerLoaded = true; renderEmojiPanel('sticker'); }).catch(() => { stickerLoaded = true; });
+      body.innerHTML = '<div class="sec">加载中…</div>';
+      return;
+    }
+    if (!stickerList.length) body.innerHTML = '<div class="sec">还没有表情包，点右上角 ＋ 添加图片</div>';
+    for (const s of stickerList) {
+      const b = document.createElement('button');
+      b.innerHTML = `<img src="${fileUrl(s.url.split('/').pop())}" alt="${escapeHtml(s.name)}">`;
+      b.onclick = () => sendSticker(s);
+      body.append(b);
+    }
+  }
+  if (mode !== 'sticker') body.className = 'ep-body';
 }
-$('#btnEmoji').onclick = () => epan.hidden = !epan.hidden;
+async function sendSticker(s) {
+  if (!S.conv) return;
+  try {
+    const imgId = s.url.split('/').pop();
+    const mj = await post('/api/messages/send', { conv: S.conv.id, type: 'image', fileId: imgId });
+    S.sent.add(mj.msg.id); onIncoming(mj.msg);
+  } catch (e) { alert('发送表情失败：' + e.message); }
+}
+epan.querySelector('.ep-tabs').onclick = e => {
+  const b = e.target.closest('.ept'); if (!b) return;
+  epan.querySelectorAll('.ept').forEach(x => x.classList.toggle('on', x === b));
+  renderEmojiPanel(b.dataset.t);
+};
+$('#stickerAdd').onclick = () => $('#stickerPick').click();
+$('#stickerPick').onchange = async e => {
+  const f = e.target.files?.[0]; e.target.value = '';
+  if (!f) return;
+  try {
+    const r = await fetch('/api/files?name=' + encodeURIComponent(f.name) + '&kind=image', { method: 'POST', headers: { Authorization: 'Bearer ' + S.token, 'Content-Type': f.type || 'image/png' }, body: f });
+    const j = await r.json(); if (!r.ok) throw new Error(j.error || '上传失败');
+    const name = (f.name || '表情').replace(/\.[^.]+$/, '');
+    await post('/api/stickers/add', { fileId: j.id, name });
+    stickerLoaded = false; renderEmojiPanel('sticker'); alert('表情已添加');
+  } catch (err) { alert('添加失败：' + err.message); }
+};
+$('#btnEmoji').onclick = () => { epan.hidden = !epan.hidden; if (!epan.hidden) renderEmojiPanel('emoji'); };
 $('#btnAttach').onclick = () => $('#filePick').click();
 // 语音
 let mediaRecorder = null, audioChunks = [], isRecording = false;
@@ -492,7 +822,7 @@ function stopRecording() {
 }
 async function sendAudio(blob) {
   try {
-    const r = await fetch('/api/files?name=语音.webm', {
+    const r = await fetch('/api/files?name=语音.webm&kind=voice', {
       method: 'POST', headers: { Authorization: 'Bearer ' + S.token, 'Content-Type': blob.type || 'audio/webm' }, body: blob,
     });
     const j = await r.json();
@@ -505,7 +835,26 @@ $('#btnVoice').onclick = () => { isRecording ? stopRecording() : startRecording(
 $('#chatBack').onclick = () => { show('s-main'); S.conv = null; };
 
 // ---------- 主界面按钮 ----------
-$('#btnAddFriend').onclick = () => addFriendModal();
+// 微信式「＋」下拉菜单
+function closePlusMenu() { $('#plusMenu').hidden = true; }
+$('#btnAddFriend').onclick = e => {
+  e.stopPropagation();
+  const m = $('#plusMenu'); m.hidden = !m.hidden;
+};
+$('#plusMenu').onclick = e => {
+  e.stopPropagation();
+  const btn = e.target.closest('button'); if (!btn) return;
+  closePlusMenu();
+  const a = btn.dataset.a;
+  if (a === 'group') groupModal();
+  else if (a === 'friend') addFriendModal();
+  else if (a === 'scan') scanQrModal();
+  else if (a === 'pay') openService('home');
+};
+document.addEventListener('click', e => {
+  const m = $('#plusMenu');
+  if (m && !m.hidden && !e.target.closest('#plusMenu') && !e.target.closest('#btnAddFriend')) closePlusMenu();
+});
 function moveTabSlider() {
   if (typeof tabDragging !== 'undefined' && tabDragging) return; // 拖动中由 touchmove 控制滑块
   const items = [...document.querySelectorAll('.tabbar .tbitem')];
@@ -604,6 +953,15 @@ async function renderMoments() {
   try {
     const j = await get('/api/posts');
     box.innerHTML = '';
+    const vcard = document.createElement('button'); vcard.className = 'video-entry';
+    vcard.innerHTML = `<span class="ve-ic">▶️</span><span class="ve-txt"><b>视频号</b><small>刷视频 · 看世界</small></span><span class="ve-arrow">›</span>`;
+    vcard.onclick = () => openVideoFeed();
+    box.append(vcard);
+    const musicCard = document.createElement('button'); musicCard.className = 'video-entry';
+    musicCard.style.background = 'linear-gradient(135deg,#2a1a3a,#1a2a3a)';
+    musicCard.innerHTML = `<span class="ve-ic">🎵</span><span class="ve-txt"><b>67音乐</b><small>听歌 · 收藏</small></span><span class="ve-arrow">›</span>`;
+    musicCard.onclick = () => openMusic();
+    box.append(musicCard);
     const compose = document.createElement('button');
     compose.className = 'moment-compose';
     compose.textContent = '✍️ 发动态';
@@ -686,6 +1044,397 @@ function composeModal() {
     try { await post('/api/posts/create', { text, images: picked }); closeModal(); renderMoments(); } catch (e) { alert(e.message); }
   };
 }
+// ===== 视频号 =====
+let videoList = [];
+// ===== 连接设置（局域网 / 公网）=====
+function networkModal() {
+  const hasBridge = typeof NetworkBridge !== 'undefined';
+  const cur = hasBridge ? NetworkBridge.getServerUrl() : location.origin + '/';
+  const myIp = hasBridge ? NetworkBridge.getLocalIp() : '';
+  const lanUrl = myIp ? 'http://' + myIp + ':3210/' : '';
+  const c = openModal(`<h3>连接设置</h3>
+    <div class="sec" style="padding:2px 0">公网：外部网络访问（ngrok）<br>局域网：同一 Wi-Fi 下直连，速度更快、不依赖外网</div>
+    <div style="display:flex;gap:8px;margin:12px 0">
+      <button class="ghost" id="net-public" style="flex:1">🌐 公网</button>
+      <button class="ghost" id="net-lan" style="flex:1" ${lanUrl ? '' : 'disabled'}>🏠 局域网</button>
+    </div>
+    <input type="text" id="net-url" placeholder="或手动输入服务器地址" value="${escapeHtml(cur)}">
+    <div class="ri-last" style="font-size:12px;margin-top:6px">${lanUrl ? '检测到本机 IP：' + myIp + '，局域网地址 ' + lanUrl : '未检测到局域网 IP'}</div>`);
+  const [row, ok] = btnsRow('保存并重启', true);
+  c.append(row);
+  const setUrl = url => {
+    if (!hasBridge) { alert('请在 APK 内使用连接设置'); return; }
+    NetworkBridge.setServerUrl(url);
+    NetworkBridge.reload();
+  };
+  $('#net-public').onclick = () => { if (hasBridge) $('#net-url').value = NetworkBridge.getPublicUrl(); };
+  $('#net-lan').onclick = () => { if (lanUrl) $('#net-url').value = lanUrl; };
+  ok.onclick = () => {
+    let url = $('#net-url').value.trim();
+    if (!/^https?:\/\//.test(url)) url = 'http://' + url;
+    if (!url.endsWith('/')) url += '/';
+    setUrl(url);
+  };
+}
+
+// ===== 蓝牙聊天（免网络）=====
+let btConnected = false;
+function openBluetooth() {
+  show('s-bluetooth');
+  const has = typeof BluetoothBridge !== 'undefined';
+  if (!has) { $('#btStatus').textContent = '当前环境不支持蓝牙，请在 APK 内使用'; return; }
+  window.__btCb = (type, data) => {
+    if (type === 'connected') { btConnected = true; setBtStatus('已连接，可以聊天了'); }
+    else if (type === 'message') { appendBtMsg(data, false); }
+    else if (type === 'disconnected') { btConnected = false; setBtStatus('对方已断开'); }
+    else if (type === 'error') { setBtStatus('连接失败：' + data); }
+  };
+  BluetoothBridge.setCallback('window.__btCb');
+  BluetoothBridge.requestPerms();
+  setTimeout(() => {
+    const ok = BluetoothBridge.hasPerm();
+    setBtStatus(ok ? (BluetoothBridge.isEnabled() ? '蓝牙已就绪，点「等待」或选择设备' : '蓝牙未开启，点「等待」开启') : '请允许蓝牙/位置权限');
+  }, 500);
+  renderBtDevices();
+}
+function setBtStatus(t) { $('#btStatus').textContent = '状态：' + t; }
+function renderBtDevices() {
+  const box = $('#btPairList'); box.innerHTML = '';
+  if (typeof BluetoothBridge === 'undefined') return;
+  const list = BluetoothBridge.listPaired();
+  if (!list) { box.innerHTML = '<div class="sec">没有已配对设备，请先在系统蓝牙设置里配对对方手机</div>'; return; }
+  const title = document.createElement('div'); title.className = 'sec'; title.textContent = '已配对设备（点连接）'; box.append(title);
+  for (const item of list.split(';')) {
+    const [name, addr] = item.split('|');
+    const b = document.createElement('button'); b.className = 'moment-compose'; b.style.cssText = 'width:calc(100% - 28px);margin:4px 14px;text-align:center';
+    b.textContent = '🔗 ' + (name || addr);
+    b.onclick = () => { BluetoothBridge.connect(addr); setBtStatus('正在连接 ' + name + '…'); };
+    box.append(b);
+  }
+}
+function appendBtMsg(text, mine) {
+  const wrap = document.createElement('div'); wrap.className = 'm ' + (mine ? 'me' : '');
+  const bub = document.createElement('div'); bub.className = 'bub'; bub.textContent = text;
+  wrap.append(bub); $('#btMsgs').append(wrap);
+  $('#btMsgs').scrollTop = $('#btMsgs').scrollHeight;
+}
+$('#btListen').onclick = () => {
+  if (typeof BluetoothBridge === 'undefined') return;
+  BluetoothBridge.enable(); BluetoothBridge.listen();
+  setBtStatus('等待对方连接…（对方需在蓝牙聊天页点你的设备连接）');
+};
+$('#btBack').onclick = () => show('s-main');
+$('#btSend').onclick = () => {
+  const t = $('#btInput').value.trim(); if (!t) return;
+  if (typeof BluetoothBridge !== 'undefined' && btConnected) { BluetoothBridge.send(t); appendBtMsg(t, true); }
+  else alert('尚未连接蓝牙设备');
+  $('#btInput').value = '';
+};
+
+// ===== 企业版 =====
+let entInfo = null, entPage = 'work';
+function openEnterprise(page) {
+  entPage = page || 'work';
+  show('s-enterprise');
+  renderEnterprise();
+}
+async function renderEnterprise() {
+  const body = $('#entBody'); body.innerHTML = '';
+  try { entInfo = await get('/api/enterprise/info'); } catch (e) { body.innerHTML = '<div class="sec">加载失败：' + escapeHtml(e.message) + '</div>'; return; }
+  const isAdmin = S.me && S.me.isAdmin;
+  $('#entTitle').textContent = ({ work: '企业版 · 工作台', contacts: '企业通讯录', manage: '管理后台' })[entPage] || '企业版';
+  $('#entActions').innerHTML = entPage === 'work' ? '<button id="ent-switch">通讯录</button>' : '<button id="ent-home">工作台</button>';
+  if ($('#ent-switch')) $('#ent-switch').onclick = () => openEnterprise('contacts');
+  if ($('#ent-home')) $('#ent-home').onclick = () => openEnterprise('work');
+
+  if (entPage === 'work') {
+    const hero = document.createElement('div'); hero.className = 'ent-hero';
+    hero.innerHTML = `<div class="eh-name">🏢 ${escapeHtml(entInfo.company)}</div><div class="eh-sub">${entInfo.isEnterprise ? (entInfo.me ? escapeHtml(entInfo.me.title || '员工') + ' · 已认证' : '企业成员') : '欢迎使用企业版'}</div>`;
+    body.append(hero);
+    const panel = document.createElement('div'); panel.className = 'ent-panel';
+    panel.innerHTML = `<div class="ent-grid" id="ent-grid"></div>`;
+    body.append(panel);
+    const items = [
+      { ic: '📍', t: '打卡', fn: () => entCheckin() },
+      { ic: '📝', t: '审批', fn: () => entApproval() },
+      { ic: '📢', t: '公告', fn: () => entAnnouncement() },
+      { ic: '👥', t: '通讯录', fn: () => openEnterprise('contacts') },
+    ];
+    if (isAdmin) items.push({ ic: '⚙️', t: '管理后台', fn: () => openEnterprise('manage') });
+    const grid = $('#ent-grid');
+    for (const it of items) {
+      const b = document.createElement('button'); b.className = 'ent-item';
+      b.innerHTML = `<span class="ic">${it.ic}</span><span>${it.t}</span>`;
+      b.onclick = it.fn; grid.append(b);
+    }
+    return;
+  }
+  if (entPage === 'contacts') {
+    const panel = document.createElement('div'); panel.className = 'ent-panel';
+    let html = '<div class="ent-dept"><div class="dt">组织架构</div>';
+    for (const d of entInfo.departments || []) html += `<div class="ent-emp">📁 ${escapeHtml(d.name)}</div>`;
+    html += '</div><div class="ent-dept"><div class="dt">成员</div>';
+    for (const e of entInfo.employees || []) {
+      const dept = (entInfo.departments || []).find(d => d.id === e.dept);
+      html += `<div class="ent-emp"><div class="avatar" style="width:34px;height:34px;font-size:14px">${escapeHtml((e.nickname || '?').slice(0, 1))}</div><span style="flex:1">${escapeHtml(e.nickname)}${e.verified ? '<span class="ent-verified">认证</span>' : ''}<div class="ri-last" style="font-size:12px">${escapeHtml(e.title || '')} · ${escapeHtml(dept ? dept.name : '')}</div></span></div>`;
+    }
+    if (!(entInfo.employees || []).length) html += '<div class="sec">暂无企业成员</div>';
+    html += '</div>';
+    panel.innerHTML = html; body.append(panel);
+    return;
+  }
+  if (entPage === 'manage') {
+    if (!isAdmin) { body.innerHTML = '<div class="sec">无管理权限</div>'; return; }
+    try {
+      const st = await get('/api/enterprise/stats');
+      const panel = document.createElement('div'); panel.className = 'ent-panel';
+      panel.innerHTML = `<div class="ent-stat">
+        <div class="st"><div class="v">${st.users}</div><div class="l">用户数</div></div>
+        <div class="st"><div class="v">${st.groups}</div><div class="l">群聊数</div></div>
+        <div class="st"><div class="v">${st.messages}</div><div class="l">消息数</div></div>
+        <div class="st"><div class="v">${st.online}</div><div class="l">在线</div></div>
+        <div class="st"><div class="v">${st.money}</div><div class="l">总余额</div></div>
+        <div class="st"><div class="v" style="font-size:15px;padding-top:8px">管理</div><div class="l"><button id="ent-users" style="color:#1e6fd9">用户列表</button></div></div>
+      </div>`;
+      body.append(panel);
+      $('#ent-users').onclick = () => entUserList();
+      const apBtn = document.createElement('button'); apBtn.className = 'moment-compose';
+      apBtn.style.cssText = 'width:calc(100% - 32px);margin:0 16px 12px';
+      apBtn.textContent = '📝 待处理审批';
+      apBtn.onclick = () => entApprovalList();
+      body.append(apBtn);
+    } catch (e) { body.innerHTML = '<div class="sec">加载失败</div>'; }
+  }
+}
+async function entApprovalList() {
+  try {
+    const j = await get('/api/enterprise/approval/list');
+    const c = openModal(`<h3>审批列表（${j.approvals.length}）</h3><div id="al" style="max-height:50vh;overflow-y:auto"></div>`);
+    const box = c.querySelector('#al');
+    if (!j.approvals.length) box.innerHTML = '<div class="sec">暂无审批</div>';
+    for (const a of j.approvals) {
+      const d = document.createElement('div'); d.className = 'svc-list-row';
+      d.innerHTML = `<span class="val" style="font-size:13px"><b>${escapeHtml(a.type)}</b> · ${escapeHtml(a.nickname || '')}<div class="ri-last" style="font-size:12px">${escapeHtml(a.reason || '')} · ${a.status === 'pending' ? '待处理' : (a.status === 'approved' ? '已通过' : '已拒绝')}</div></span>`;
+      if (a.status === 'pending' && S.me.isAdmin) {
+        const yes = document.createElement('button'); yes.className = 'ghost'; yes.style.cssText = 'padding:4px 8px;font-size:12px;color:#07c160'; yes.textContent = '通过';
+        const no = document.createElement('button'); no.className = 'ghost'; no.style.cssText = 'padding:4px 8px;font-size:12px;color:#e5484d'; no.textContent = '拒绝';
+        yes.onclick = async () => { await post('/api/enterprise/approval/handle', { id: a.id, status: 'approved' }); closeModal(); entApprovalList(); };
+        no.onclick = async () => { await post('/api/enterprise/approval/handle', { id: a.id, status: 'rejected' }); closeModal(); entApprovalList(); };
+        d.append(yes, no);
+      }
+      box.append(d);
+    }
+  } catch (e) { alert(e.message); }
+}
+async function entCheckin() {
+  try {
+    const j = await post('/api/enterprise/checkin', { note: '' });
+    alert('✅ 打卡成功 ' + new Date(j.time).toLocaleTimeString());
+  } catch (e) { alert(e.message); }
+}
+function entApproval() {
+  const c = openModal(`<h3>发起审批</h3>
+    <input type="text" id="ap-type" placeholder="类型（请假/报销/出差）" value="请假">
+    <textarea id="ap-reason" placeholder="事由…" style="width:100%;min-height:80px;background:var(--panel2);border:1px solid var(--line);border-radius:10px;color:var(--text);padding:10px;font:inherit"></textarea>`);
+  const [row, ok] = btnsRow('提交', true); c.append(row);
+  ok.onclick = async () => {
+    try { await post('/api/enterprise/approval/create', { type: $('#ap-type').value.trim() || '请假', reason: $('#ap-reason').value.trim() }); closeModal(); alert('审批已提交'); }
+    catch (e) { alert(e.message); }
+  };
+}
+function entAnnouncement() {
+  get('/api/notice').then(j => {
+    const n = j.notice || {};
+    openModal(`<h3>${escapeHtml(n.title || '企业公告')}</h3><div class="notice-body">${escapeHtml(n.content || '暂无公告')}</div>`);
+  });
+}
+async function entUserList() {
+  try {
+    const j = await get('/api/enterprise/users');
+    const c = openModal(`<h3>用户列表（${j.users.length}）</h3><div id="ul" style="max-height:50vh;overflow-y:auto"></div>`);
+    const box = c.querySelector('#ul');
+    for (const u of j.users) {
+      const d = document.createElement('div'); d.className = 'svc-list-row';
+      d.innerHTML = `<span class="val">${escapeHtml(u.nickname)} <small style="color:#999">@${escapeHtml(u.username)}</small></span><span style="color:var(--accent)">${u.balance === -1 ? '∞' : u.balance}元</span>`;
+      box.append(d);
+    }
+  } catch (e) { alert(e.message); }
+}
+$('#entBack').onclick = () => show('s-main');
+
+// ===== 67音乐 =====
+let musicData = [], currentSong = 0, musicMode = 'all';
+const musicAudio = new Audio();
+function fileUrlById(id) { return fileUrl(id); }
+function openMusic() {
+  show('s-music');
+  loadMusic();
+}
+async function loadMusic() {
+  const box = $('#musicList');
+  try {
+    musicData = (await get('/api/music/list')).music || [];
+    renderMusic();
+  } catch (e) { box.innerHTML = '<div class="sec">加载失败：' + escapeHtml(e.message) + '</div>'; }
+}
+function renderMusic() {
+  const box = $('#musicList'); box.innerHTML = '';
+  const list = musicMode === 'mine' ? musicData.filter(m => m.liked) : musicData;
+  if (!list.length) {
+    box.innerHTML = `<div class="sec">${musicMode === 'mine' ? '还没有收藏的歌曲，去「推荐」点 ♥ 收藏' : '还没有音乐，点右上角「＋ 上传」添加歌曲'}</div>`;
+    return;
+  }
+  list.forEach((m, i) => {
+    const row = document.createElement('div'); row.className = 'song';
+    row.innerHTML = `<div class="song-cover">🎵</div>
+      <div class="song-mid"><div class="song-name">${escapeHtml(m.name)}</div><div class="song-by">${escapeHtml(m.userName)} · ${fmtSize(m.size || 0)}</div></div>
+      <button class="song-like" style="color:${m.liked ? '#e5484d' : '#bbb'}">${m.liked ? '❤️' : '🤍'}</button>`;
+    row.querySelector('.song-like').onclick = async e => {
+      e.stopPropagation();
+      try { const j = await post('/api/music/like', { fileId: m.id }); m.liked = j.liked; m.likes = j.likes; e.target.textContent = j.liked ? '❤️' : '🤍'; e.target.style.color = j.liked ? '#e5484d' : '#bbb'; } catch (err) {}
+    };
+    row.onclick = () => playSong(musicData.indexOf(m));
+    box.append(row);
+  });
+}
+let musicLoadToken = 0;
+function playSong(idx) {
+  if (!musicData.length) return;
+  currentSong = (idx + musicData.length) % musicData.length;
+  const m = musicData[currentSong];
+  const token = ++musicLoadToken;
+  try { musicAudio.pause(); } catch (e) {}
+  $('#mpName').textContent = m.name; $('#mpBy').textContent = m.userName;
+  $('#mpPlay').textContent = '⏸'; $('#musicPlayer').hidden = false;
+  musicAudio.src = fileUrlById(m.id);
+  musicAudio.load();
+  const onReady = () => {
+    if (token !== musicLoadToken) return;
+    musicAudio.removeEventListener('canplay', onReady);
+    const p = musicAudio.play();
+    if (p && p.catch) p.catch(() => {}); // 忽略中断错误，不弹窗
+  };
+  musicAudio.addEventListener('canplay', onReady);
+  setTimeout(() => { if (token === musicLoadToken) { const p = musicAudio.play(); if (p && p.catch) p.catch(() => {}); } }, 400);
+}
+musicAudio.onended = () => playSong(currentSong + 1);
+musicAudio.ontimeupdate = () => {
+  if (musicAudio.duration) $('#mpSeek').value = Math.round(musicAudio.currentTime / musicAudio.duration * 100);
+};
+$('#mpPlay').onclick = () => {
+  if (musicAudio.paused) { musicAudio.play(); $('#mpPlay').textContent = '⏸'; }
+  else { musicAudio.pause(); $('#mpPlay').textContent = '▶️'; }
+};
+$('#mpPrev').onclick = () => playSong(currentSong - 1);
+$('#mpNext').onclick = () => playSong(currentSong + 1);
+$('#mpClose').onclick = () => { musicAudio.pause(); $('#musicPlayer').hidden = true; };
+$('#mpSeek').oninput = e => { if (musicAudio.duration) musicAudio.currentTime = e.target.value / 100 * musicAudio.duration; };
+$('#musicTabs').onclick = e => {
+  const b = e.target.closest('.mt'); if (!b) return;
+  musicMode = b.dataset.t;
+  document.querySelectorAll('#musicTabs .mt').forEach(x => x.classList.toggle('on', x === b));
+  renderMusic();
+};
+$('#musicUpload').onclick = () => $('#musicPick').click();
+$('#musicPick').onchange = async e => {
+  const f = e.target.files?.[0]; e.target.value = '';
+  if (!f) return;
+  try {
+    const r = await fetch('/api/files?name=' + encodeURIComponent(f.name) + '&kind=music', { method: 'POST', headers: { Authorization: 'Bearer ' + S.token, 'Content-Type': f.type || 'audio/mpeg' }, body: f });
+    const j = await r.json(); if (!r.ok) throw new Error(j.error || '上传失败');
+    alert('上传成功：' + f.name); loadMusic();
+  } catch (err) { alert('上传失败：' + err.message); }
+};
+$('#musicBack').onclick = () => { musicAudio.pause(); show('s-main'); renderMoments(); };
+
+function openVideoFeed() {
+  show('s-video');
+  loadVideos();
+}
+async function loadVideos() {
+  const feed = $('#videoFeed');
+  try {
+    const j = await get('/api/videos');
+    videoList = j.videos || [];
+    feed.innerHTML = '';
+    if (!videoList.length) {
+      feed.innerHTML = '<div class="video-item"><div class="video-empty">📹 还没有视频<br>点右上角「＋ 发布」上传第一个视频</div></div>';
+      return;
+    }
+    for (let i = 0; i < videoList.length; i++) feed.append(videoEl(videoList[i], i));
+    // 自动播放第一个
+    setTimeout(() => playVisibleVideos(), 200);
+  } catch (e) { feed.innerHTML = '<div class="video-item"><div class="video-empty">加载失败：' + escapeHtml(e.message) + '</div></div>'; }
+}
+function videoEl(v, idx) {
+  const el = document.createElement('div'); el.className = 'video-item'; el.dataset.idx = idx;
+  const video = document.createElement('video');
+  video.src = v.url ? fileUrl(v.url.split('/').pop()) : '';
+  video.loop = true; video.muted = true; video.playsInline = true; video.preload = 'auto';
+  video.poster = '';
+  el.append(video);
+  // 点视频画面切换播放/暂停
+  video.onclick = () => { if (video.paused) video.play().catch(() => {}); else video.pause(); };
+  const side = document.createElement('div'); side.className = 'video-side';
+  // 静音切换
+  const snd = document.createElement('button');
+  snd.innerHTML = `<span class="vic-ic">🔇</span><span>声音</span>`;
+  snd.onclick = () => {
+    video.muted = !video.muted;
+    snd.querySelector('.vic-ic').textContent = video.muted ? '🔇' : '🔊';
+    snd.querySelector('span:last-child').textContent = video.muted ? '已静音' : '有声';
+  };
+  side.append(snd);
+  const like = document.createElement('button');
+  like.innerHTML = `<span class="vic-ic">${v.liked ? '❤️' : '🤍'}</span><span>${v.likes}</span>`;
+  like.onclick = async () => {
+    try { const j = await post('/api/videos/like', { videoId: v.id }); v.liked = j.liked; v.likes = j.likes; like.innerHTML = `<span class="vic-ic">${j.liked ? '❤️' : '🤍'}</span><span>${j.likes}</span>`; } catch (e) {}
+  };
+  const cm = document.createElement('button');
+  cm.innerHTML = `<span class="vic-ic">💬</span><span>${v.comments.length}</span>`;
+  cm.onclick = () => videoCommentPanel(v, () => loadVideos());
+  side.append(like, cm);
+  el.append(side);
+  const info = document.createElement('div'); info.className = 'video-info';
+  info.innerHTML = `<div class="vi-name">@${escapeHtml(v.userName)}</div><div class="vi-cap">${escapeHtml(v.caption)}</div>`;
+  el.append(info);
+  return el;
+}
+function playVisibleVideos() {
+  document.querySelectorAll('#videoFeed video').forEach(v => {
+    const r = v.getBoundingClientRect();
+    if (r.top < window.innerHeight && r.bottom > 0) { if (v.paused) v.play().catch(() => {}); }
+    else if (!v.paused) v.pause();
+  });
+}
+$('#videoFeed').addEventListener('scroll', () => { clearTimeout(window.__vidScroll); window.__vidScroll = setTimeout(playVisibleVideos, 150); }, { passive: true });
+function videoCommentPanel(v, refresh) {
+  const m = openModal(`<h3>评论 ${v.comments.length}</h3><div id="vcm-list" style="max-height:320px;overflow-y:auto;margin-bottom:10px"></div>
+    <div style="display:flex;gap:8px"><input type="text" id="vcm-input" placeholder="说点什么…" style="flex:1;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px;color:var(--text);outline:none"><button class="primary" id="vcm-send">发送</button></div>`);
+  const list = $('#vcm-list');
+  if (!v.comments.length) list.innerHTML = '<div class="sec">还没有评论</div>';
+  for (const cm of v.comments) { const d = document.createElement('div'); d.className = 'moment-comment'; d.style.padding = '8px 0'; d.textContent = cm.userName + '：' + cm.text; list.append(d); }
+  $('#vcm-send').onclick = async () => {
+    const text = $('#vcm-input').value.trim();
+    if (!text) return;
+    try { await post('/api/videos/comment', { videoId: v.id, text }); closeModal(); if (refresh) refresh(); } catch (e) { alert(e.message); }
+  };
+  setTimeout(() => { const i = $('#vcm-input'); if (i) i.focus(); }, 100);
+}
+$('#videoUpload').onclick = () => $('#videoPick').click();
+$('#videoPick').onchange = async e => {
+  const f = e.target.files?.[0]; e.target.value = '';
+  if (!f) return;
+  try {
+    const r = await fetch(`/api/files?name=${encodeURIComponent(f.name)}&kind=video`, { method: 'POST', headers: { Authorization: 'Bearer ' + S.token, 'Content-Type': f.type || 'video/mp4' }, body: f });
+    const j = await r.json(); if (!r.ok) throw new Error(j.error || '上传失败');
+    const caption = prompt('给视频加个说明（可留空）：') || '';
+    await post('/api/videos/upload', { fileId: j.id, caption });
+    alert('发布成功'); loadVideos();
+  } catch (err) { alert('发布失败：' + err.message); }
+};
+$('#videoBack').onclick = () => { show('s-main'); renderMoments(); };
+
 function commentModal(post) {
   const c = openModal(`<h3>评论</h3><input type="text" id="cm-text" placeholder="写评论…" autocomplete="off">`);
   const [row, ok] = btnsRow('发送', true);
@@ -699,29 +1448,41 @@ function commentModal(post) {
 }
 
 // ---------- 收款码 & 扫码 ----------
-function showQrModal() {
-  const me = S.me;
-  const c = openModal(`<h3>我的收款码</h3>
-    <div style="text-align:center">
-      <div id="qr-box" style="display:inline-block;background:#fff;padding:10px;border-radius:10px"></div>
-      <div class="ri-last" style="margin-top:8px">转账给 @${escapeHtml(me.username)}</div>
-    </div>`);
-  const [row, ok] = btnsRow('关闭', false);
-  c.append(row);
-  const payload = 'qlpay:' + me.username;
-  const box = $('#qr-box');
+function drawQr(box, payload) {
+  box.innerHTML = '';
   if (typeof QRCode !== 'undefined') {
     try {
       if (typeof QRCode.toCanvas === 'function') {
         QRCode.toCanvas(payload, { width: 180, margin: 1 }, (err, canvas) => { if (!err) box.append(canvas); else box.innerHTML = '<div class="sec">二维码生成失败</div>'; });
       } else {
-        // qrcodejs（本地库）：new QRCode(el, {text, width, height, colorDark, colorLight})
         new QRCode(box, { text: payload, width: 180, height: 180, colorDark: '#111', colorLight: '#fff', correctLevel: QRCode.CorrectLevel ? QRCode.CorrectLevel.M : undefined });
       }
     } catch (e) { box.innerHTML = '<div class="sec">二维码生成失败：' + escapeHtml(e.message) + '</div>'; }
   } else {
-    box.innerHTML = '<div class="sec">二维码库加载失败，请让对方直接输入用户名 @' + escapeHtml(me.username) + ' 转账</div>';
+    box.innerHTML = '<div class="sec">二维码库加载失败，请让对方直接输入用户名 @' + escapeHtml(S.me.username) + '</div>';
   }
+}
+function showQrModal(mode) {
+  const me = S.me;
+  let cur = mode === 'add' ? 'add' : 'pay';
+  const c = openModal(`<h3>我的二维码</h3>
+    <div class="tabs" id="qr-tabs" style="border:1px solid var(--line);border-radius:10px;margin-bottom:12px">
+      <button class="tab ${cur === 'pay' ? 'on' : ''}" data-t="pay">收款码</button>
+      <button class="tab ${cur === 'add' ? 'on' : ''}" data-t="add">加好友</button>
+    </div>
+    <div style="text-align:center">
+      <div id="qr-box" style="display:inline-block;background:#fff;padding:10px;border-radius:10px"></div>
+      <div class="ri-last" style="margin-top:8px" id="qr-tip"></div>
+    </div>`);
+  const [row, ok] = btnsRow('关闭', false);
+  c.append(row);
+  const render = () => {
+    document.querySelectorAll('#qr-tabs .tab').forEach(b => b.classList.toggle('on', b.dataset.t === cur));
+    if (cur === 'pay') { drawQr($('#qr-box'), 'qlpay:' + me.username); $('#qr-tip').textContent = '转账给 @' + me.username; }
+    else { drawQr($('#qr-box'), 'qladd:' + me.username); $('#qr-tip').textContent = '扫码加好友：' + me.nickname; }
+  };
+  $('#qr-tabs').onclick = e => { const b = e.target.closest('.tab'); if (b) { cur = b.dataset.t; render(); } };
+  render();
 }
 let scanStream = null;
 async function scanQrModal() {
@@ -747,10 +1508,22 @@ async function scanQrModal() {
         if (typeof jsQR !== 'undefined') {
           try {
             const code = jsQR(img.data, img.width, img.height);
-            if (code && code.data && code.data.indexOf('qlpay:') === 0) {
-              const username = code.data.slice(6);
-              stopStream(); closeModal(); payByUsername(username);
-              return;
+            if (code && code.data) {
+              const data = code.data;
+              if (data.indexOf('qlpay:') === 0 || data.indexOf('qladd:') === 0) {
+                stopped = true; // 立刻停止扫描循环
+                if (scanStream) { scanStream.getTracks().forEach(t => t.stop()); scanStream = null; }
+                video.pause();
+                $('#scan-result').textContent = '✅ 扫码完成';
+                $('#scan-video').style.display = 'none';
+                const username = data.slice(6);
+                setTimeout(() => {
+                  closeModal();
+                  if (data.indexOf('qlpay:') === 0) payByUsername(username);
+                  else scanAddFriend(username);
+                }, 500);
+                return;
+              }
             }
           } catch (e) {}
         }
@@ -766,6 +1539,52 @@ function payPassField() {
   return S.payEnabled ? '<input type="password" id="pay-pass" placeholder="支付密码（6位）" inputmode="numeric" maxlength="6" style="letter-spacing:4px">' : '';
 }
 function payPassValue() { const el = $('#pay-pass'); return el ? el.value.trim() : ''; }
+
+let statusPresetsCache = null;
+function broadcastModal() {
+  const c = openModal(`<h3>📢 公众号群发</h3>
+    <div class="sec" style="padding:2px 0">以公众号身份给所有用户推送一条消息</div>
+    <textarea id="bc-text" placeholder="群发内容…" style="width:100%;min-height:90px;background:var(--panel2);border:1px solid var(--line);border-radius:10px;color:var(--text);padding:10px;font:inherit;resize:vertical"></textarea>`);
+  const [row, ok] = btnsRow('群发', true);
+  c.append(row);
+  ok.onclick = async () => {
+    const text = $('#bc-text').value.trim();
+    if (!text) { alert('请输入内容'); return; }
+    try {
+      const j = await post('/api/official/broadcast', { text });
+      closeModal();
+      alert('群发成功，已发送给 ' + j.sent + ' 位用户');
+    } catch (e) { alert(e.message); }
+  };
+}
+
+async function statusModal() {
+  if (!statusPresetsCache) {
+    try { statusPresetsCache = (await get('/api/status/presets')).presets; } catch { statusPresetsCache = ['在忙', '摸鱼中', '开心', '勿扰']; }
+  }
+  const cur = S.me.status;
+  const c = openModal(`<h3>设置状态</h3>
+    <div class="sec" style="padding:2px 0">选一个状态显示在昵称旁，好友可见</div>
+    <div id="st-presets" style="display:flex;flex-wrap:wrap;gap:8px;margin:10px 0"></div>
+    <input type="text" id="st-custom" placeholder="或自己写一个（最多20字）" maxlength="20" value="${cur ? escapeHtml(cur) : ''}">
+    <div style="display:flex;gap:10px;margin-top:6px">
+      <button class="ghost" id="st-clear" style="flex:1">清除状态</button>
+      <button class="primary" id="st-save" style="flex:1">保存</button>
+    </div>`);
+  const box = $('#st-presets');
+  for (const p of statusPresetsCache) {
+    const b = document.createElement('button'); b.className = 'st-chip' + (p === cur ? ' on' : ''); b.textContent = p;
+    b.onclick = () => { $('#st-custom').value = p; box.querySelectorAll('.st-chip').forEach(x => x.classList.remove('on')); b.classList.add('on'); };
+    box.append(b);
+  }
+  $('#st-clear').onclick = async () => {
+    try { await post('/api/status/set', { status: '' }); closeModal(); refreshMe().then(() => renderMe()); } catch (e) { alert(e.message); }
+  };
+  $('#st-save').onclick = async () => {
+    const v = $('#st-custom').value.trim();
+    try { await post('/api/status/set', { status: v }); closeModal(); refreshMe().then(() => renderMe()); } catch (e) { alert(e.message); }
+  };
+}
 
 function payPassModal() {
   const isSet = S.payEnabled === true;
@@ -784,6 +1603,28 @@ function payPassModal() {
       await post('/api/paypass/set', { oldPass: old, newPass: np });
       S.payEnabled = true;
       closeModal(); renderMe(); alert('支付密码设置成功');
+    } catch (e) { alert(e.message); }
+  };
+}
+
+async function scanAddFriend(username) {
+  let info;
+  try { info = (await get('/api/user/byusername?username=' + encodeURIComponent(username))).user; }
+  catch (e) { alert('找不到该用户：@' + username); return; }
+  if (info.id === S.me.id) { alert('不能加自己'); return; }
+  const isFriend = S.friends.some(f => f.id === info.id);
+  if (isFriend) { alert(info.nickname + ' 已经是你的好友了'); return; }
+  const c = openModal(`<h3>添加朋友</h3>
+    <div style="display:flex;align-items:center;gap:12px;padding:8px 0 16px">
+      <div class="avatar">${info.avatar ? `<img src="${fileUrl(info.avatar)}">` : escapeHtml(info.nickname.slice(0, 1))}</div>
+      <div><div class="ri-name">${escapeHtml(info.nickname)}</div><div class="ri-last">@${escapeHtml(info.username)}</div></div>
+    </div>`);
+  const [row, ok] = btnsRow('添加到通讯录', true);
+  c.append(row);
+  ok.onclick = async () => {
+    try {
+      await post('/api/friends/add', { username: info.username });
+      closeModal(); refreshMain(); alert('已添加 ' + info.nickname + ' 为好友');
     } catch (e) { alert(e.message); }
   };
 }
@@ -831,14 +1672,17 @@ function groupModal() {
   if (isGroup) return groupInfoModal();
   const c = openModal(`<h3>新建群组</h3><input type="text" id="ng-name" placeholder="群名称" maxlength="30"><div class="invite-list" id="ng-list"></div>`);
   const list = $('#ng-list');
+  let realCount = 0;
   for (const f of S.friends) {
+    if (f.isAI || f.isOfficial || f.isAIAssist) continue; // 系统账号不能拉进群
+    realCount++;
     const lb = document.createElement('label');
     lb.innerHTML = `<input type="checkbox" value="${f.id}"><span class="avatar" style="width:30px;height:30px;font-size:13px"></span>`;
     lb.querySelector('.avatar').innerHTML = f.avatar ? `<img src="${fileUrl(f.avatar)}">` : f.nickname.slice(0, 1);
     const sp = document.createElement('span'); sp.textContent = f.nickname;
     lb.append(sp); list.append(lb);
   }
-  if (!S.friends.length) list.innerHTML = '<div class="sec">还没有好友，先添加好友再拉群</div>';
+  if (!realCount) list.innerHTML = '<div class="sec">还没有好友，先添加好友再拉群</div>';
   const [row, ok] = btnsRow('创建'); c.append(row);
   ok.onclick = async () => {
     const sel = [...list.querySelectorAll('input:checked')].map(i => +i.value);
@@ -877,7 +1721,7 @@ function groupInfoModal() {
 }
 
 function refreshMe() {
-  get('/api/me').then(j => { S.me = j.user; S.users.set(j.user.id, j.user); }).catch(() => {});
+  return get('/api/me').then(j => { S.me = j.user; S.users.set(j.user.id, j.user); }).catch(() => {});
 }
 function transferModal() {
   if (S.conv.kind !== 'dm' || !S.conv.peer) return;
@@ -937,7 +1781,7 @@ function profileModal() {
     </div>
     <input type="text" id="pf-nick" value="${(me.nickname || '').replace(/"/g, '&quot;')}" placeholder="昵称">
     <input type="file" id="pf-file" accept="image/*" hidden>
-    <div class="sec" style="padding:2px 0"><label class="ghost" id="pf-pick" style="display:inline-block;padding:6px 10px;font-size:13px">更换头像</label></div>
+    <div class="sec" style="padding:2px 0"><label class="ghost" id="pf-pick" style="display:inline-block;padding:6px 10px;font-size:13px">更换头像</label> <label class="ghost" id="pf-addqr" style="display:inline-block;padding:6px 10px;font-size:13px">我的加好友码</label></div>
     <div class="sec" style="padding:2px 0;display:flex;gap:8px">
       <label class="ghost" id="pf-qr" style="display:inline-block;padding:6px 10px;font-size:13px">💳 我的收款码</label>
       <label class="ghost" id="pf-scan" style="display:inline-block;padding:6px 10px;font-size:13px">📷 扫一扫</label>
@@ -952,6 +1796,7 @@ function profileModal() {
   c.querySelector('.ri-name').textContent = me.nickname;
   $('#pf-uname').textContent = '@' + me.username;
   $('#pf-pick').onclick = () => $('#pf-file').click();
+  $('#pf-addqr').onclick = () => { closeModal(); showQrModal('add'); };
   $('#pf-qr').onclick = () => showQrModal();
   $('#pf-scan').onclick = () => scanQrModal();
   $('#pf-file').onchange = async e => {
@@ -1155,6 +2000,99 @@ if ('serviceWorker' in navigator) {
   } else {
     addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
   }
+}
+
+// ===== 注册激活引导 =====
+const I18N = {
+  zh: { welcome:'欢迎来到轻聊', chooseLang:'请选择语言 / Choose your language', glassTitle:'界面外观', glassDesc:'要不要开启液态玻璃效果？', allSet:'准备就绪', startTitle:'一切就绪', startDesc:'你的账号已完成激活', startBtn:'开始使用' },
+  en: { welcome:'Welcome to QingLiao', chooseLang:'请选择语言 / Choose your language', glassTitle:'Appearance', glassDesc:'Enable the Liquid Glass effect?', allSet:'All set', startTitle:'You are ready', startDesc:'Your account is activated', startBtn:'Get Started' },
+};
+let actLang = 'zh';
+function applyI18n(lang) {
+  document.querySelectorAll('#s-activate [data-i18n]').forEach(el => {
+    const k = el.getAttribute('data-i18n');
+    if (I18N[lang] && I18N[lang][k]) el.textContent = I18N[lang][k];
+  });
+}
+function actStep(id) {
+  ['act-lang','act-glass','act-anim','act-done'].forEach(x => { const el = document.getElementById(x); if (el) el.hidden = (x !== id); });
+}
+function burstParticles(fieldId, opts) {
+  opts = opts || {};
+  const field = document.getElementById(fieldId);
+  if (!field) return;
+  field.innerHTML = '';
+  const colors = ['#07c160', '#4f8cff', '#a855f7', '#ff9a9e', '#fbc2eb', '#a8ffea', '#ffd166'];
+  const waves = opts.waves || 3;
+  const perWave = opts.perWave || 30;
+  for (let w = 0; w < waves; w++) {
+    const delay = w * 0.35;
+    for (let i = 0; i < perWave; i++) {
+      const p = document.createElement('div');
+      const big = Math.random() < 0.25;
+      p.className = 'act-particle' + (big ? ' big' : ' spark');
+      const size = big ? (14 + Math.random() * 22) : (3 + Math.random() * 6);
+      const angle = Math.random() * Math.PI * 2;
+      const dist = (big ? 140 : 100) + Math.random() * (big ? 220 : 260);
+      const color = colors[Math.floor(Math.random() * colors.length)];
+      p.style.cssText = `width:${size}px;height:${size}px;background:${color};color:${color};left:50%;top:50%;--dx:${Math.cos(angle) * dist}px;--dy:${Math.sin(angle) * dist}px;animation-delay:${(delay + Math.random() * 0.25).toFixed(2)}s;animation-duration:${(1.4 + Math.random() * 1.1).toFixed(2)}s`;
+      field.append(p);
+    }
+  }
+}
+function fireShockwaves(containerId) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.innerHTML = '';
+  const cols = ['rgba(7,193,96,.85)', 'rgba(79,140,255,.8)', 'rgba(168,85,247,.8)'];
+  for (let i = 0; i < 3; i++) {
+    const s = document.createElement('div');
+    s.className = 'act-shockwave';
+    s.style.animationDelay = (i * 0.45).toFixed(2) + 's';
+    s.style.borderColor = cols[i];
+    box.append(s);
+  }
+}
+function startUpdatePrompt() {
+  show('s-updated');
+  document.getElementById('upd-info').hidden = false;
+  document.getElementById('upd-anim').hidden = true;
+  document.getElementById('upd-done').hidden = true;
+  $('#upd-next').onclick = () => {
+    document.getElementById('upd-info').hidden = true;
+    document.getElementById('upd-anim').hidden = false;
+    burstParticles('updParticles', { waves: 4, perWave: 34 });
+    fireShockwaves('updShock');
+    setTimeout(() => {
+      document.getElementById('upd-anim').hidden = true;
+      document.getElementById('upd-done').hidden = false;
+      localStorage.setItem('ql_upd_seen', String(SERVER_VERSION));
+    }, 3600);
+  };
+  $('#upd-start').onclick = () => { show('s-main'); };
+}
+function startActivation() {
+  actLang = 'zh'; applyI18n('zh');
+  show('s-activate'); actStep('act-lang');
+  document.querySelectorAll('.act-lang-btn[data-lang]').forEach(b => {
+    b.onclick = () => { actLang = b.dataset.lang; applyI18n(actLang); actStep('act-glass'); };
+  });
+  document.querySelectorAll('.act-glass-btn').forEach(b => {
+    b.onclick = async () => {
+      const on = b.dataset.glass === '1';
+      applyGlassChoice(on); localStorage.setItem('ql_glass', on ? '1' : '0');
+      actStep('act-anim'); runActivationAnimation();
+      setTimeout(async () => {
+        try { await post('/api/activate', { lang: actLang }); S.me.activated = true; } catch (e) {}
+        actStep('act-done');
+      }, 2600);
+    };
+  });
+  const startBtn = document.querySelector('.act-start');
+  startBtn.onclick = () => { localStorage.setItem('ql_upd_seen', String(SERVER_VERSION)); show('s-main'); enter({ skipUpdate: true }); };
+}
+function runActivationAnimation() {
+  burstParticles('actParticles', { waves: 3, perWave: 30 });
 }
 
 // ---------- 液态玻璃开关 ----------
