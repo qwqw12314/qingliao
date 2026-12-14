@@ -49,6 +49,12 @@
         <button id="btnAddFriend" title="添加好友">＋</button>
       </div>
     </header>
+    <div id="plusMenu" class="plus-menu" hidden>
+      <button data-a="group"><span class="pm-ic">💬</span>发起群聊</button>
+      <button data-a="friend"><span class="pm-ic">👤</span>添加朋友</button>
+      <button data-a="scan"><span class="pm-ic">📷</span>扫一扫</button>
+      <button data-a="pay"><span class="pm-ic">▣</span>收付款</button>
+    </div>
     <div class="page" id="page-chat"><div id="listChat" class="list"></div></div>
     <div class="page" id="page-contacts" hidden><div id="listContacts" class="list"></div></div>
     <div class="page" id="page-discover" hidden><div id="listMoments" class="list"></div></div>
@@ -62,6 +68,146 @@
     </nav>
   </section>
 
+  <!-- 激活引导 -->
+  <section class="screen" id="s-activate" hidden>
+    <div class="act-stage" id="actStage">
+      <div class="act-step" id="act-lang">
+        <div class="act-logo">💬</div>
+        <h1 data-i18n="welcome">欢迎来到轻聊</h1>
+        <p data-i18n="chooseLang">请选择语言 / Choose your language</p>
+        <div class="act-lang-btns">
+          <button class="act-lang-btn" data-lang="zh">🇨🇳 中文</button>
+          <button class="act-lang-btn" data-lang="en">🇬🇧 English</button>
+        </div>
+      </div>
+      <div class="act-step" id="act-glass" hidden>
+        <div class="act-logo">✨</div>
+        <h1 data-i18n="glassTitle">界面外观</h1>
+        <p data-i18n="glassDesc">要不要开启液态玻璃效果？</p>
+        <div class="act-lang-btns">
+          <button class="act-lang-btn act-glass-btn" data-glass="1">✨ 开启</button>
+          <button class="act-lang-btn act-glass-btn" data-glass="0">🙂 简洁</button>
+        </div>
+      </div>
+      <div class="act-step" id="act-anim" hidden>
+        <div class="act-particle-field" id="actParticles"></div>
+        <div class="act-center">
+          <div class="act-ring ring1"></div><div class="act-ring ring2"></div><div class="act-ring ring3"></div>
+          <div class="act-core">💬</div>
+        </div>
+        <h1 class="act-final-title" data-i18n="allSet">准备就绪</h1>
+      </div>
+      <div class="act-step" id="act-done" hidden>
+        <div class="act-logo">🎉</div>
+        <h1 data-i18n="startTitle">一切就绪</h1>
+        <p data-i18n="startDesc">你的账号已完成激活</p>
+        <button class="act-start" data-i18n="startBtn">开始使用</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 企业版 -->
+  <section class="screen ent-theme" id="s-enterprise" hidden>
+    <header class="topbar ent-topbar">
+      <button id="entBack" class="back">‹</button>
+      <h2 id="entTitle">企业版 · 工作台</h2>
+      <div class="topbtns" id="entActions"></div>
+    </header>
+    <div id="entBody" class="svc-body"></div>
+  </section>
+
+  <!-- 67音乐 -->
+  <section class="screen" id="s-music" hidden>
+    <header class="topbar">
+      <button id="musicBack" class="back">‹</button>
+      <h2>🎵 67音乐</h2>
+      <div class="topbtns"><button id="musicUpload">＋ 上传</button></div>
+    </header>
+    <div class="music-tabs" id="musicTabs">
+      <button class="mt on" data-t="all">推荐</button>
+      <button class="mt" data-t="mine">我的喜欢</button>
+    </div>
+    <div id="musicList" class="list" style="flex:1"></div>
+    <div id="musicPlayer" class="music-player" hidden>
+      <div class="mp-info"><div class="mp-name" id="mpName"></div><div class="mp-by" id="mpBy"></div></div>
+      <button id="mpPrev" class="mp-btn">⏮</button>
+      <button id="mpPlay" class="mp-btn">⏸</button>
+      <button id="mpNext" class="mp-btn">⏭</button>
+      <button id="mpClose" class="mp-btn">✕</button>
+      <input type="range" id="mpSeek" class="mp-seek" min="0" max="100" value="0">
+    </div>
+    <input type="file" id="musicPick" accept="audio/*" hidden>
+  </section>
+
+  <!-- 蓝牙聊天 -->
+  <section class="screen" id="s-bluetooth" hidden>
+    <header class="topbar">
+      <button id="btBack" class="back">‹</button>
+      <h2>蓝牙聊天</h2>
+      <div class="topbtns"><button id="btListen" title="等待连接">📡 等待</button></div>
+    </header>
+    <div id="btStatus" class="sec" style="padding:10px 14px;background:#fff;border-bottom:1px solid var(--line)">状态：未开启</div>
+    <div id="btMsgs" class="msgs" style="flex:1"></div>
+    <div id="btPairList" class="sec"></div>
+    <footer class="inputbar">
+      <input id="btInput" placeholder="蓝牙消息…" autocomplete="off">
+      <button id="btSend" class="primary">发送</button>
+    </footer>
+  </section>
+
+  <!-- 视频号 -->
+  <section class="screen" id="s-video" hidden>
+    <header class="topbar" style="background:transparent;position:absolute;top:0;left:0;right:0;z-index:5;border:0">
+      <button id="videoBack" class="back" style="color:#fff;text-shadow:0 1px 4px #000">‹</button>
+      <h2 style="color:#fff;text-shadow:0 1px 4px #000">视频号</h2>
+      <div class="topbtns"><button id="videoUpload" style="background:rgba(0,0,0,.3);color:#fff">＋ 发布</button></div>
+    </header>
+    <div id="videoFeed" class="video-feed"></div>
+    <input type="file" id="videoPick" accept="video/*" hidden>
+  </section>
+
+  <!-- 老用户更新提示 -->
+  <section class="screen" id="s-updated" hidden>
+    <div class="act-stage">
+      <div class="act-step" id="upd-info">
+        <div class="act-logo">✨</div>
+        <h1>新版本已焕然一新</h1>
+        <p style="white-space:pre-line">轻聊 v1.4.0
+
+全新界面与体验，更多好玩的功能等你发现</p>
+        <button class="act-start" id="upd-next">下一步</button>
+      </div>
+      <div class="act-step" id="upd-anim" hidden>
+        <div class="act-particle-field" id="updParticles"></div>
+        <div class="act-shockwaves" id="updShock"></div>
+        <div class="act-center upd-center">
+          <div class="act-halo"></div>
+          <div class="act-ring ring1"></div><div class="act-ring ring2"></div><div class="act-ring ring3"></div>
+          <div class="act-ring ring4"></div>
+          <div class="act-core upd-core">✅</div>
+        </div>
+        <h1 class="act-final-title upd-title">焕新完成</h1>
+        <div class="upd-sub">正在为你开启全新体验…</div>
+      </div>
+      <div class="act-step" id="upd-done" hidden>
+        <div class="act-logo">🎉</div>
+        <h1>全新体验</h1>
+        <p>快来探索焕然一新的轻聊吧</p>
+        <button class="act-start" id="upd-start">开始使用</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 服务/钱包/充值/缴费（微信风格） -->
+  <section class="screen" id="s-service" hidden>
+    <header class="topbar svc-topbar">
+      <button id="svcBack" class="back">‹</button>
+      <h2 id="svcTitle">服务</h2>
+      <div class="topbtns" id="svcActions"></div>
+    </header>
+    <div id="svcBody" class="svc-body"></div>
+  </section>
+
   <!-- 会话 -->
   <section class="screen" id="s-chat" hidden>
     <header class="topbar">
@@ -70,7 +216,11 @@
       <div class="topbtns" id="chatActions"></div>
     </header>
     <div id="msgs" class="msgs"></div>
-    <div id="emojiPanel" class="emoji" hidden></div>
+    <div id="offMenu" class="off-menu" hidden></div>
+    <div id="emojiPanel" class="emoji" hidden>
+      <div class="ep-tabs"><button class="ept on" data-t="emoji">Emoji</button><button class="ept" data-t="sticker">表情包</button><button id="stickerAdd" title="添加表情">＋</button></div>
+      <div id="epBody" class="ep-body"></div>
+    </div>
     <footer class="inputbar">
       <button id="btnAttach" title="发送文件">📎</button>
       <button id="btnVoice" title="语音">🎤</button>
@@ -79,6 +229,7 @@
       <button id="btnSend" class="primary">发送</button>
     </footer>
     <input type="file" id="filePick" hidden>
+    <input type="file" id="stickerPick" accept="image/*" hidden>
   </section>
 
   <!-- 通话 -->
