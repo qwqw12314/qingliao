@@ -30,9 +30,14 @@ javac --release 8 -classpath "$ANDROID_JAR" -d build src/*.java
 echo "[5/7] dx 转 dex"
 java -cp "$DX_JAR" com.android.dx.command.Main --dex --output=classes.dex build
 
-echo "[6/7] 打包 classes.dex 进 APK"
+echo "[6/7] 打包 classes.dex 和离线页进 APK"
 cp app-unsigned.apk tmp.apk
 zip -q -j tmp.apk classes.dex
+# Android 约定 assets 路径： APK 内需为 assets/offline.html
+rm -rf assets_pkg && mkdir -p assets_pkg/assets
+cp assets/offline.html assets_pkg/assets/offline.html
+(cd assets_pkg && zip -q -r ../tmp.apk assets)
+rm -rf assets_pkg
 mv tmp.apk app-unsigned.apk
 
 echo "[7/7] 生成密钥并签名"
