@@ -1,7 +1,7 @@
 {
   "app_version": "1.4.1",
   "app_name": "轻聊",
-  "update_note": "修复视频号界面没铺满、底部透出聊天列表的问题",
+  "update_note": "修复视频号布局",
   "apk_url": "/qingliao.apk",
   "admin_usernames": [
     "admin",
