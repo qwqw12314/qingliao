@@ -12,6 +12,24 @@ const ROOT = __dirname;
 const DATA = path.join(ROOT, 'data');
 const FILES = path.join(DATA, 'files');
 fs.mkdirSync(FILES, { recursive: true });
+// 按类型分文件夹：music / voice / image / video / file / avatar
+const FILE_KINDS = ['music', 'voice', 'image', 'video', 'file', 'avatar'];
+function kindDir(kind) {
+  const k = FILE_KINDS.includes(kind) ? kind : 'file';
+  const d = path.join(FILES, k);
+  fs.mkdirSync(d, { recursive: true });
+  return d;
+}
+function filePathOf(f) {
+  if (!f) return null;
+  const kind = FILE_KINDS.includes(f.kind) ? f.kind : 'file';
+  const p = path.join(FILES, kind, path.basename(f.id));
+  if (fs.existsSync(p)) return p;
+  // 兼容旧文件（未分类时在根目录）
+  const legacy = path.join(FILES, path.basename(f.id));
+  return fs.existsSync(legacy) ? legacy : p;
+}
+for (const k of FILE_KINDS) fs.mkdirSync(path.join(FILES, k), { recursive: true });
 
 // ---------- 配置（版本 / 公告）----------
 let CFG = { app_version: '1.0.0', app_name: '轻聊', update_note: '', apk_url: '/轻聊.apk', notice: null };
@@ -36,7 +54,7 @@ CREATE TABLE IF NOT EXISTS users(
 CREATE TABLE IF NOT EXISTS friends(a INTEGER NOT NULL, b INTEGER NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(a,b));
 CREATE TABLE IF NOT EXISTS groups(id TEXT PRIMARY KEY, name TEXT NOT NULL, owner INTEGER NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS group_members(group_id TEXT NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY(group_id,user_id));
-CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, user INTEGER NOT NULL, name TEXT, mime TEXT, size INTEGER, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, user INTEGER NOT NULL, name TEXT, mime TEXT, size INTEGER, kind TEXT NOT NULL DEFAULT 'file', created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, conv TEXT NOT NULL, sender INTEGER NOT NULL,
   type TEXT NOT NULL, text TEXT, file TEXT, ts INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conv, ts);
@@ -44,6 +62,11 @@ CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conv, ts);
 // 兼容旧库：加 balance 列
 try { db.exec('ALTER TABLE users ADD COLUMN balance INTEGER NOT NULL DEFAULT 0'); } catch {}
 try { db.exec('ALTER TABLE users ADD COLUMN pay_pass TEXT'); } catch {}
+try { db.exec('ALTER TABLE users ADD COLUMN status TEXT'); } catch {}
+try { db.exec("ALTER TABLE files ADD COLUMN kind TEXT NOT NULL DEFAULT 'file'"); } catch {}
+try { db.exec('ALTER TABLE users ADD COLUMN activated INTEGER NOT NULL DEFAULT 0'); } catch {}
+try { db.exec('ALTER TABLE users ADD COLUMN lang TEXT'); } catch {}
+const STATUS_PRESETS = ['在忙', '摸鱼中', '开心', '勿扰', '休息中', '学习中', '游戏中', '心情不好'];
 // 转账 & 红包
 db.exec(`
 CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, from_user INTEGER NOT NULL, to_user INTEGER NOT NULL, amount INTEGER NOT NULL, note TEXT, created INTEGER NOT NULL);
@@ -52,41 +75,127 @@ CREATE TABLE IF NOT EXISTS redpacket_grabs(id INTEGER PRIMARY KEY AUTOINCREMENT,
 CREATE TABLE IF NOT EXISTS posts(id TEXT PRIMARY KEY, user INTEGER NOT NULL, text TEXT, images TEXT, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS post_likes(post_id TEXT NOT NULL, user INTEGER NOT NULL, PRIMARY KEY(post_id,user));
 CREATE TABLE IF NOT EXISTS post_comments(id INTEGER PRIMARY KEY AUTOINCREMENT, post_id TEXT NOT NULL, user INTEGER NOT NULL, text TEXT, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS lqt(user INTEGER PRIMARY KEY, balance INTEGER NOT NULL DEFAULT 0, total_income INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS lqt_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, user INTEGER NOT NULL, type TEXT NOT NULL, amount INTEGER NOT NULL, created INTEGER NOT NULL, note TEXT);
+CREATE TABLE IF NOT EXISTS videos(id TEXT PRIMARY KEY, user INTEGER NOT NULL, file TEXT NOT NULL, caption TEXT, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS video_likes(video_id TEXT NOT NULL, user INTEGER NOT NULL, PRIMARY KEY(video_id,user));
+CREATE TABLE IF NOT EXISTS video_comments(id INTEGER PRIMARY KEY AUTOINCREMENT, video_id TEXT NOT NULL, user INTEGER NOT NULL, text TEXT, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS music_likes(file_id TEXT NOT NULL, user INTEGER NOT NULL, PRIMARY KEY(file_id,user));
+CREATE TABLE IF NOT EXISTS departments(id TEXT PRIMARY KEY, name TEXT NOT NULL, parent TEXT, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS employees(user INTEGER PRIMARY KEY, dept TEXT, title TEXT, verified INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS checkins(id INTEGER PRIMARY KEY AUTOINCREMENT, user INTEGER NOT NULL, date TEXT NOT NULL, time INTEGER NOT NULL, note TEXT);
+CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY, user INTEGER NOT NULL, type TEXT NOT NULL, reason TEXT, created INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending');
+CREATE TABLE IF NOT EXISTS stickers(id TEXT PRIMARY KEY, user INTEGER NOT NULL, file TEXT NOT NULL, name TEXT, created INTEGER NOT NULL);
 `);
 
 // ---------- AI 配置（独立文件，不写死在代码里）----------
 let AI_CFG = null;
 try { AI_CFG = JSON.parse(fs.readFileSync(path.join(ROOT, 'ai-config.json'), 'utf8')); } catch {}
-// ---------- AI 助手（系统用户 id=0）----------
+// ---------- AI 公众号（系统用户 id=0）----------
 const AI_ID = 0;
+const OFFICIAL_NAME = (CFG.official && CFG.official.name) || '轻聊公众号';
+const OFFICIAL_MENU = (CFG.official && CFG.official.menu) || [
+  { key: '最新公告', text: '最新公告' },
+  { key: '使用帮助', text: '使用帮助' },
+  { key: '联系客服', text: '联系客服' },
+];
 try {
   if (!db.prepare('SELECT id FROM users WHERE id=?').get(AI_ID)) {
     db.prepare('INSERT INTO users(id,username,nickname,pass,balance,created) VALUES(?,?,?,?,?,?)')
-      .run(AI_ID, 'ai_assistant', 'AI助手', '!nologin!', -1, Date.now());
+      .run(AI_ID, 'ai_assistant', OFFICIAL_NAME, '!nologin!', -1, Date.now());
+  } else {
+    db.prepare('UPDATE users SET nickname=? WHERE id=?').run(OFFICIAL_NAME, AI_ID);
   }
-} catch (e) { console.error('AI 用户初始化失败', e.message); }
+} catch (e) { console.error('AI 公众号初始化失败', e.message); }
+
+// ---------- 小聊 AI 助手（系统用户 id=-1）----------
+const AI_HELPER_ID = -1;
+const HELPER_NAME = '小聊';
+try {
+  if (!db.prepare('SELECT id FROM users WHERE id=?').get(AI_HELPER_ID)) {
+    db.prepare('INSERT INTO users(id,username,nickname,pass,balance,created) VALUES(?,?,?,?,?,?)')
+      .run(AI_HELPER_ID, 'xiaoliao_ai', HELPER_NAME, '!nologin!', -1, Date.now());
+  } else {
+    db.prepare('UPDATE users SET nickname=? WHERE id=?').run(HELPER_NAME, AI_HELPER_ID);
+  }
+} catch (e) { console.error('小聊初始化失败', e.message); }
 function aiFallback(text) {
   const t = String(text || '');
-  if (/你好|hi|hello|嗨|哈喽/i.test(t)) return '你好呀！我是轻聊 AI 助手 🤖 有什么可以帮你的吗？';
-  if (/吃|饭|饿/.test(t)) return '民以食为天～记得按时吃饭哦 🍚';
-  if (/天气|冷|热/.test(t)) return '我暂时查不了实时天气，不过记得根据天气增减衣物～';
-  if (/你是谁|什么|名字/.test(t)) return '我是轻聊的 AI 助手，可以陪你聊天、回答问题。虽然我还在学习中，但会努力帮到你！';
-  if (/谢谢|感谢/.test(t)) return '不客气～有需要随时找我 😊';
-  if (/拜拜|再见|bye/.test(t)) return '再见！下次再聊 👋';
-  if (/红包|转账|钱|余额/.test(t)) return '你可以在「我的」里查看余额、发收款码，在聊天里给好友转账或发红包哦 💰';
+  // 公众号菜单固定回复
+  if (/最新公告/.test(t)) return '📢 最新公告：轻聊 v1.2.5 已上线，新增 67音乐、视频号、零钱通、蓝牙聊天等功能，欢迎体验！';
+  if (/使用帮助/.test(t)) return '📖 使用帮助：\n· 聊天：点「微信」页好友开始\n· 发红包/转账：聊天页顶栏 💰🧧\n· 朋友圈/视频号/音乐：去「发现」页\n· 钱包/零钱通：去「我 → 服务」';
+  if (/联系客服/.test(t)) return '☎️ 客服：如有问题可直接在这里留言，我们会尽快回复。也可在「我 → 个人设置」查看账号信息。';
+  if (/你好|hi|hello|嗨|哈喽/i.test(t)) return '你好呀！这里是轻聊公众号 🤖 有什么可以帮你的吗？';
+  if (/你是谁|什么|名字|公众号/.test(t)) return '我是轻聊官方公众号，为你提供公告、功能指引和在线答疑。点下方菜单或直接提问都可以～';
+  if (/谢谢|感谢/.test(t)) return '不客气～有需要随时找我们 😊';
+  if (/拜拜|再见|bye/.test(t)) return '再见！欢迎下次再来 👋';
+  if (/红包|转账|钱|余额/.test(t)) return '你可以在「我 → 服务 → 钱包」查看余额、零钱通，在聊天页顶栏给好友转账或发红包 💰';
   if (/朋友圈|动态/.test(t)) return '去「发现」页发条动态吧，可以发文字和图片，还能点赞评论 📱';
   if (/通话|语音|视频/.test(t)) return '在好友聊天页点 📞 或 📹 就能语音/视频通话啦～';
-  if (/好|行|可以|嗯/.test(t)) return '好的～还有什么想聊的吗？';
-  if (/\?|？/.test(t)) return '这是个好问题！我还在学习中，暂时答不上来，但我记下啦 😅';
+  if (/音乐/.test(t)) return '🎵 去「发现 → 67音乐」上传或播放歌曲吧！';
+  if (/视频号/.test(t)) return '▶️ 去「发现 → 视频号」刷视频、发布视频～';
+  if (/没网|蓝牙|断网/.test(t)) return '📴 没网时打开 App 选「没网，蓝牙聊天」，两部手机配对后即可离线聊天。';
+  if (/好|行|可以|嗯/.test(t)) return '好的～还有什么想了解的吗？';
+  if (/\?|？/.test(t)) return '这个问题我们记下啦，会尽快完善～你也可以试试下方菜单。';
   const replies = [
-    '嗯嗯，我在听，继续说～',
-    '原来是这样呀，有意思！',
-    '我记住啦，谢谢你告诉我 😊',
-    '哈哈，和你聊天很开心～',
-    '我还在努力学习中，不过很乐意陪你聊天！',
-    '这个话题不错，能再多说一点吗？',
+    '收到，感谢反馈～',
+    '好的，我们已记录你的消息 😊',
+    '轻聊持续更新中，欢迎体验新功能！',
+    '有疑问可以点下方菜单查看帮助。',
   ];
   return replies[Math.floor(Math.random() * replies.length)];
+}
+
+// ---------- 小聊：账号信息查询 ----------
+function helperReply(uid, text) {
+  const t = String(text || '');
+  const u = q.userById.get(uid);
+  if (!u) return '账号信息读取失败，请重新登录试试。';
+  const money = v => v === -1 ? '∞（管理员无限）' : (v + ' 元');
+  try {
+    if (/余额|钱包|多少钱|零钱\b/.test(t) && !/零钱通/.test(t)) {
+      const lqt = db.prepare('SELECT balance FROM lqt WHERE user=?').get(uid);
+      return `💰 你的钱包余额：${money(u.balance)}\n零钱通余额：${lqt ? lqt.balance : 0} 元\n\n想充值/看明细可在「我 → 服务 → 钱包」。`;
+    }
+    if (/零钱通/.test(t)) {
+      const lqt = db.prepare('SELECT * FROM lqt WHERE user=?').get(uid);
+      if (!lqt) return '📈 你还没有开通零钱通，去「我 → 服务 → 钱包 → 零钱通」存点钱试试。';
+      return `📈 零钱通余额：${lqt.balance} 元\n累计收益：${lqt.total_income} 元\n\n可在「我 → 服务 → 钱包 → 零钱通」存取。`;
+    }
+    if (/账单|转账记录|消费|支出|收入/.test(t)) {
+      const rows = db.prepare('SELECT * FROM transfers WHERE from_user=? OR to_user=? ORDER BY created DESC LIMIT 5').all(uid, uid);
+      if (!rows.length) return '📋 你还没有转账/充值记录。';
+      const lines = rows.map(r => {
+        const out = r.from_user === uid;
+        const other = out ? q.userById.get(r.to_user) : q.userById.get(r.from_user);
+        const who = other ? other.nickname : (r.note && r.note.startsWith('充值') ? '手机充值' : '系统');
+        return `· ${new Date(r.created).toLocaleDateString()} ${out ? '转出' : '转入'} ${r.amount} 元（${who}）`;
+      });
+      return '📋 最近账单：\n' + lines.join('\n');
+    }
+    if (/红包/.test(t)) {
+      const got = db.prepare('SELECT COUNT(*) c, COALESCE(SUM(amount),0) s FROM redpacket_grabs WHERE user=?').get(uid);
+      return `🧧 你一共抢过 ${got.c} 个红包，累计 ${got.s} 元。\n去聊天页顶栏可以发红包哦～`;
+    }
+    if (/好友/.test(t)) {
+      const c = db.prepare('SELECT COUNT(*) c FROM friends WHERE a=? OR b=?').get(uid, uid).c;
+      return `👥 你当前有 ${c} 位好友。可在「通讯录」查看，右上角＋添加。`;
+    }
+    if (/群/.test(t)) {
+      const c = db.prepare('SELECT COUNT(*) c FROM group_members WHERE user_id=?').get(uid).c;
+      return `👥 你加入了 ${c} 个群聊。可在「通讯录 → 群聊」查看。`;
+    }
+    if (/账号|资料|注册|用户名|我是谁|信息/.test(t)) {
+      const created = new Date(u.created).toLocaleDateString();
+      const status = u.status ? u.status : '未设置';
+      return `👤 账号信息：\n· 用户名：${u.username}\n· 昵称：${u.nickname}\n· 注册时间：${created}\n· 状态：${status}\n· 余额：${money(u.balance)}`;
+    }
+    if (/能做什么|帮助|功能|怎么用|help/i.test(t)) {
+      return '🤖 我是小聊，可以帮你查账号信息：\n· 余额 / 钱包\n· 零钱通\n· 账单 / 转账记录\n· 红包记录\n· 好友数 / 群数\n· 账号资料\n\n直接问我「我余额多少」「我的账单」就行～';
+    }
+  } catch (e) { return '查询时出了点问题，请稍后再试。'; }
+  // 没命中具体查询 → 交给 AI 通用对话
+  return null;
 }
 
 // 调用真实 AI（OpenAI 兼容接口），失败自动回退到规则回复
@@ -94,7 +203,7 @@ async function aiReply(text, history) {
   if (!AI_CFG || !AI_CFG.api_key || !AI_CFG.api_url) return aiFallback(text);
   try {
     const messages = [
-      { role: 'system', content: '你是轻聊 App 里的 AI 助手，昵称「AI助手」。用简短、亲切、口语化的中文回复（一般 1-3 句话），可以带少量 emoji。你是聊天伙伴，自然陪聊即可。' },
+      { role: 'system', content: '你是轻聊 App 的官方公众号助手，昵称「轻聊公众号」。用简短、亲切、口语化的中文回复（一般 1-3 句话），可以带少量 emoji。你是官方客服/资讯账号，回答问题、介绍功能、提供帮助。' },
     ];
     for (const h of (history || []).slice(-8)) {
       messages.push({ role: h.sender === AI_ID ? 'assistant' : 'user', content: (h.text || '').slice(0, 500) });
@@ -137,12 +246,60 @@ const q = {
   rmMember: db.prepare('DELETE FROM group_members WHERE group_id=? AND user_id=?'),
   members: db.prepare('SELECT user_id FROM group_members WHERE group_id=?'),
   memberCheck: db.prepare('SELECT 1 AS x FROM group_members WHERE group_id=? AND user_id=?'),
-  insFile: db.prepare('INSERT INTO files(id,user,name,mime,size,created) VALUES(?,?,?,?,?,?)'),
+  insFile: db.prepare('INSERT INTO files(id,user,name,mime,size,kind,created) VALUES(?,?,?,?,?,?,?)'),
   fileById: db.prepare('SELECT * FROM files WHERE id=?'),
   insMsg: db.prepare('INSERT INTO messages(conv,sender,type,text,file,ts) VALUES(?,?,?,?,?,?)'),
   msgById: db.prepare('SELECT * FROM messages WHERE id=?'),
   hist: db.prepare('SELECT m.*, u.nickname AS senderName FROM messages m JOIN users u ON u.id=m.sender WHERE m.conv=? ORDER BY m.id DESC LIMIT ?'),
 };
+
+// ---------- 企业组织初始化 ----------
+(function initOrg() {
+  try {
+    const presets = [
+      { id: 'd_root', name: '轻聊科技', parent: null },
+      { id: 'd_tech', name: '技术部', parent: 'd_root' },
+      { id: 'd_product', name: '产品部', parent: 'd_root' },
+      { id: 'd_ops', name: '运营部', parent: 'd_root' },
+    ];
+    for (const d of presets) {
+      if (!db.prepare('SELECT id FROM departments WHERE id=?').get(d.id)) {
+        db.prepare('INSERT INTO departments(id,name,parent,created) VALUES(?,?,?,?)').run(d.id, d.name, d.parent, Date.now());
+      }
+    }
+    // admin 作为企业管理员
+    const admin = q.userByName.get('admin');
+    if (admin && !db.prepare('SELECT user FROM employees WHERE user=?').get(admin.id)) {
+      db.prepare('INSERT INTO employees(user,dept,title,verified) VALUES(?,?,?,?)').run(admin.id, 'd_root', '企业管理员', 1);
+    }
+  } catch (e) { console.error('企业初始化失败', e.message); }
+})();
+
+// ---------- 旧文件迁移：按 mime 归类到子文件夹 ----------
+(function migrateFiles() {
+  try {
+    const rows = db.prepare("SELECT * FROM files WHERE kind IS NULL OR kind='file'").all();
+    for (const f of rows) {
+      let kind = 'file';
+      const mime = f.mime || '';
+      if (f.name && f.name.startsWith('avatar')) kind = 'avatar';
+      else if (mime.startsWith('image/')) kind = 'image';
+      else if (mime.startsWith('video/')) kind = 'video';
+      else if (mime.startsWith('audio/')) {
+        // 语音消息 vs 音乐：语音是 webm/ogg 且名字是"语音"
+        const isVoice = /语音/.test(f.name || '') || /webm|ogg/.test(mime);
+        kind = isVoice ? 'voice' : 'music';
+      }
+      if (kind !== (f.kind || 'file')) db.prepare('UPDATE files SET kind=? WHERE id=?').run(kind, f.id);
+      const legacy = path.join(FILES, path.basename(f.id));
+      const target = path.join(FILES, kind, path.basename(f.id));
+      if (fs.existsSync(legacy) && !fs.existsSync(target)) {
+        try { fs.renameSync(legacy, target); } catch (e) {}
+      }
+    }
+    if (rows.length) console.log('文件迁移完成:', rows.length, '个');
+  } catch (e) { console.error('文件迁移失败', e.message); }
+})();
 
 // ---------- 工具 ----------
 const START = Date.now();
@@ -152,7 +309,7 @@ function send(res, code, data, type = 'application/json; charset=utf-8') {
   res.end(typeof data === 'string' ? data : JSON.stringify(data));
 }
 function userPub(u) {
-  return { id: u.id, username: u.username, nickname: u.nickname, avatar: u.avatar || null, balance: u.balance == null ? 0 : u.balance, isAdmin: (CFG.admin_usernames || []).includes(u.username), isAI: u.id === AI_ID };
+  return { id: u.id, username: u.username, nickname: u.nickname, avatar: u.avatar || null, balance: u.balance == null ? 0 : u.balance, isAdmin: (CFG.admin_usernames || []).includes(u.username), isAI: u.id === AI_ID || u.id === AI_HELPER_ID, isOfficial: u.id === AI_ID, isAIAssist: u.id === AI_HELPER_ID, status: u.status || null, activated: !!u.activated, lang: u.lang || null };
 }
 function dmConv(a, b) { return a < b ? `u:${a}:${b}` : `u:${b}:${a}`; }
 
@@ -304,6 +461,8 @@ const server = http.createServer(async (req, res) => {
       const r = q.insMsg.run(conv, uid, 'transfer', payload, null, now());
       const msg = msgView(q.msgById.get(Number(r.lastInsertRowid)));
       broadcastMsg(conv, msg);
+      // 实时推送到账给收款方
+      sendTo(to, { t: 'money', amount, fromName: me.nickname, note, kind: 'transfer' });
       return send(res, 200, { msg, balance: me.balance === -1 ? -1 : q.userById.get(uid).balance });
     }
 
@@ -322,6 +481,8 @@ const server = http.createServer(async (req, res) => {
       if (target.balance !== -1) db.prepare('UPDATE users SET balance = balance + ? WHERE id = ?').run(amount, target.id);
       const tid = 't' + crypto.randomBytes(6).toString('hex');
       db.prepare('INSERT INTO transfers(id,from_user,to_user,amount,note,created) VALUES(?,?,?,?,?,?)').run(tid, uid, target.id, amount, note, now());
+      // 实时推送到账给收款方
+      sendTo(target.id, { t: 'money', amount, fromName: me.nickname, note, kind: 'transfer' });
       return send(res, 200, { ok: true, toName: target.nickname, balance: me.balance === -1 ? -1 : q.userById.get(uid).balance });
     }
 
@@ -333,7 +494,7 @@ const server = http.createServer(async (req, res) => {
       const amount = Math.floor(+b.amount || 0);
       const count = Math.floor(+b.count || 1);
       const type = b.type === 'fixed' ? 'fixed' : 'random';
-      if (!/^(u:\d+:\d+|g[0-9a-f]{10})$/.test(conv) || !isMember(conv, uid)) return send(res, 400, { error: 'bad conv' });
+      if (!/^(u:-?\d+:-?\d+|g[0-9a-f]{10})$/.test(conv) || !isMember(conv, uid)) return send(res, 400, { error: 'bad conv' });
       if (amount <= 0 || count <= 0 || count > 100) return send(res, 400, { error: '参数错误' });
       if (me.balance !== -1 && me.balance < amount) return send(res, 400, { error: '余额不足' });
       if (me.balance !== -1) db.prepare('UPDATE users SET balance = balance - ? WHERE id = ?').run(amount, uid);
@@ -443,12 +604,262 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { user: userPub(me) });
     }
 
+    if (p === '/api/activate' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      const lang = b.lang === 'en' ? 'en' : 'zh';
+      db.prepare('UPDATE users SET activated=1, lang=? WHERE id=?').run(lang, uid);
+      return send(res, 200, { ok: true, lang });
+    }
+
+    // ===== 企业版接口 =====
+    if (p === '/api/enterprise/info' && m === 'GET') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const depts = db.prepare('SELECT * FROM departments ORDER BY created').all();
+      const emps = db.prepare(`SELECT e.user, e.dept, e.title, e.verified, u.nickname, u.avatar FROM employees e JOIN users u ON u.id=e.user`).all();
+      const meEmp = db.prepare('SELECT * FROM employees WHERE user=?').get(uid);
+      return send(res, 200, { company: '轻聊科技', isEnterprise: !!meEmp, me: meEmp || null, departments: depts, employees: emps });
+    }
+
+    if (p === '/api/enterprise/checkin' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      const day = new Date().toISOString().slice(0, 10);
+      const exist = db.prepare('SELECT id FROM checkins WHERE user=? AND date=?').get(uid, day);
+      if (exist) return send(res, 400, { error: '今天已打卡' });
+      db.prepare('INSERT INTO checkins(user,date,time,note) VALUES(?,?,?,?)').run(uid, day, now(), String(b.note || '').slice(0, 100));
+      return send(res, 200, { ok: true, time: now() });
+    }
+
+    if (p === '/api/enterprise/checkin/status' && m === 'GET') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const day = new Date().toISOString().slice(0, 10);
+      const row = db.prepare('SELECT * FROM checkins WHERE user=? AND date=?').get(uid, day);
+      const total = db.prepare('SELECT COUNT(*) c FROM checkins WHERE user=?').get(uid).c;
+      return send(res, 200, { today: row || null, total });
+    }
+
+    if (p === '/api/enterprise/approval/create' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      const type = String(b.type || '请假').slice(0, 20);
+      const reason = String(b.reason || '').trim().slice(0, 300);
+      if (!reason) return send(res, 400, { error: '请填写事由' });
+      const id = 'a' + crypto.randomBytes(6).toString('hex');
+      db.prepare('INSERT INTO approvals(id,user,type,reason,created,status) VALUES(?,?,?,?,?,?)').run(id, uid, type, reason, now(), 'pending');
+      return send(res, 200, { ok: true, id });
+    }
+
+    if (p === '/api/enterprise/approval/list' && m === 'GET') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const isAdminUser = (CFG.admin_usernames || []).includes(me.username);
+      const rows = isAdminUser
+        ? db.prepare('SELECT a.*, u.nickname FROM approvals a JOIN users u ON u.id=a.user ORDER BY a.created DESC LIMIT 50').all()
+        : db.prepare('SELECT a.*, u.nickname FROM approvals a JOIN users u ON u.id=a.user WHERE a.user=? ORDER BY a.created DESC LIMIT 50').all(uid);
+      return send(res, 200, { approvals: rows });
+    }
+
+    if (p === '/api/enterprise/approval/handle' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      if (!(CFG.admin_usernames || []).includes(me.username)) return send(res, 403, { error: '没有权限' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      const status = b.status === 'approved' ? 'approved' : (b.status === 'rejected' ? 'rejected' : null);
+      if (!status) return send(res, 400, { error: '状态错误' });
+      db.prepare('UPDATE approvals SET status=? WHERE id=?').run(status, String(b.id || ''));
+      return send(res, 200, { ok: true });
+    }
+
+    if (p === '/api/enterprise/stats' && m === 'GET') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      if (!(CFG.admin_usernames || []).includes(me.username)) return send(res, 403, { error: '没有权限' });
+      const users = db.prepare('SELECT COUNT(*) c FROM users WHERE id >= 0').get().c;
+      const groups = db.prepare('SELECT COUNT(*) c FROM groups').get().c;
+      const messages = db.prepare('SELECT COUNT(*) c FROM messages').get().c;
+      const money = db.prepare('SELECT COALESCE(SUM(balance),0) s FROM users WHERE id >= 0 AND balance > 0').get().s;
+      const onlineCount = conns.size;
+      return send(res, 200, { users, groups, messages, money, online: onlineCount });
+    }
+
+    if (p === '/api/enterprise/users' && m === 'GET') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      if (!(CFG.admin_usernames || []).includes(me.username)) return send(res, 403, { error: '没有权限' });
+      const rows = db.prepare('SELECT id,username,nickname,balance,created FROM users WHERE id >= 0 ORDER BY created DESC LIMIT 200').all();
+      return send(res, 200, { users: rows });
+    }
+
+    // ===== 表情包 =====
+    if (p === '/api/stickers' && m === 'GET') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const rows = db.prepare('SELECT * FROM stickers ORDER BY created DESC LIMIT 100').all();
+      return send(res, 200, { stickers: rows.map(s => ({ id: s.id, name: s.name || '表情', url: '/files/' + s.file })) });
+    }
+
+    if (p === '/api/stickers/add' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      const f = q.fileById.get(String(b.fileId || ''));
+      if (!f || f.user !== uid) return send(res, 400, { error: '图片不存在' });
+      const id = 's' + crypto.randomBytes(6).toString('hex');
+      db.prepare('INSERT INTO stickers(id,user,file,name,created) VALUES(?,?,?,?,?)').run(id, uid, f.id, String(b.name || '表情').slice(0, 30), now());
+      return send(res, 200, { ok: true, id });
+    }
+
+    if (p === '/api/official/menu' && m === 'GET') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      return send(res, 200, { name: OFFICIAL_NAME, menu: OFFICIAL_MENU });
+    }
+
+    // 管理员群发公众号消息给所有用户
+    if (p === '/api/official/broadcast' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      if (!(CFG.admin_usernames || []).includes(me.username)) return send(res, 403, { error: '没有权限' });
+      const b = JSON.parse(await readRaw(req, 20000).then(String));
+      const text = String(b.text || '').trim().slice(0, 2000);
+      if (!text) return send(res, 400, { error: '内容不能为空' });
+      const users = db.prepare('SELECT id FROM users WHERE id != ?').all(AI_ID);
+      let sent = 0;
+      for (const u of users) {
+        try {
+          const conv = dmConv(u.id, AI_ID);
+          const r = q.insMsg.run(conv, AI_ID, 'text', text, null, now());
+          const msg = msgView(q.msgById.get(Number(r.lastInsertRowid)));
+          broadcastMsg(conv, msg);
+          sent++;
+        } catch (e) {}
+      }
+      return send(res, 200, { ok: true, sent });
+    }
+
+    if (p === '/api/status/presets' && m === 'GET') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      return send(res, 200, { presets: STATUS_PRESETS });
+    }
+
+    if (p === '/api/status/set' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      const status = String(b.status || '').trim().slice(0, 20) || null;
+      db.prepare('UPDATE users SET status=? WHERE id=?').run(status, uid);
+      return send(res, 200, { status });
+    }
+
     if (p === '/api/profile' && m === 'POST') {
       if (!me) return send(res, 401, { error: 'unauthorized' });
       const b = JSON.parse(await readRaw(req, 10000).then(String));
       const nickname = String(b.nickname || '').trim().slice(0, 20) || me.username;
       db.prepare('UPDATE users SET nickname=? WHERE id=?').run(nickname, uid);
       return send(res, 200, { nickname });
+    }
+
+    if (p === '/api/music/list' && m === 'GET') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const rows = db.prepare("SELECT * FROM files WHERE kind='music' ORDER BY created DESC LIMIT 200").all();
+      const out = rows.map(f => {
+        const u = q.userById.get(f.user);
+        const likes = db.prepare('SELECT COUNT(*) AS c FROM music_likes WHERE file_id=?').get(f.id).c;
+        const liked = !!db.prepare('SELECT 1 FROM music_likes WHERE file_id=? AND user=?').get(f.id, uid);
+        return { id: f.id, name: (f.name || '未命名').replace(/\.[^.]+$/, ''), user: f.user, userName: u ? u.nickname : '未知', size: f.size, created: f.created, likes, liked, url: '/files/' + f.id };
+      });
+      return send(res, 200, { music: out });
+    }
+
+    if (p === '/api/music/like' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      const fid = String(b.fileId || '');
+      if (!q.fileById.get(fid)) return send(res, 404, { error: '音乐不存在' });
+      const liked = !!db.prepare('SELECT 1 FROM music_likes WHERE file_id=? AND user=?').get(fid, uid);
+      if (liked) db.prepare('DELETE FROM music_likes WHERE file_id=? AND user=?').run(fid, uid);
+      else db.prepare('INSERT INTO music_likes(file_id,user) VALUES(?,?)').run(fid, uid);
+      return send(res, 200, { liked: !liked, likes: db.prepare('SELECT COUNT(*) AS c FROM music_likes WHERE file_id=?').get(fid).c });
+    }
+
+    if (p === '/api/videos' && m === 'GET') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const rows = db.prepare('SELECT * FROM videos ORDER BY created DESC LIMIT 30').all();
+      return send(res, 200, { videos: rows.map(v => videoView(v, uid)) });
+    }
+
+    if (p === '/api/videos/upload' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 20000).then(String));
+      const fileId = String(b.fileId || '');
+      const f = q.fileById.get(fileId);
+      if (!f || f.user !== uid) return send(res, 400, { error: '视频文件不存在' });
+      if (!(f.mime || '').startsWith('video/')) return send(res, 400, { error: '不是视频文件' });
+      const caption = String(b.caption || '').trim().slice(0, 200);
+      const id = 'v' + crypto.randomBytes(6).toString('hex');
+      db.prepare('INSERT INTO videos(id,user,file,caption,created) VALUES(?,?,?,?,?)').run(id, uid, fileId, caption, now());
+      return send(res, 200, { video: videoView(db.prepare('SELECT * FROM videos WHERE id=?').get(id), uid) });
+    }
+
+    if (p === '/api/videos/like' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      const vid = String(b.videoId || '');
+      if (!db.prepare('SELECT id FROM videos WHERE id=?').get(vid)) return send(res, 404, { error: '视频不存在' });
+      const liked = !!db.prepare('SELECT 1 FROM video_likes WHERE video_id=? AND user=?').get(vid, uid);
+      if (liked) db.prepare('DELETE FROM video_likes WHERE video_id=? AND user=?').run(vid, uid);
+      else db.prepare('INSERT INTO video_likes(video_id,user) VALUES(?,?)').run(vid, uid);
+      return send(res, 200, { liked: !liked, likes: db.prepare('SELECT COUNT(*) AS c FROM video_likes WHERE video_id=?').get(vid).c });
+    }
+
+    if (p === '/api/videos/comment' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      const vid = String(b.videoId || '');
+      const text = String(b.text || '').trim().slice(0, 300);
+      if (!text) return send(res, 400, { error: '评论不能为空' });
+      if (!db.prepare('SELECT id FROM videos WHERE id=?').get(vid)) return send(res, 404, { error: '视频不存在' });
+      db.prepare('INSERT INTO video_comments(video_id,user,text,created) VALUES(?,?,?,?)').run(vid, uid, text, now());
+      return send(res, 200, { ok: true });
+    }
+
+    if (p === '/api/lqt' && m === 'GET') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      let acc = db.prepare('SELECT * FROM lqt WHERE user=?').get(uid);
+      if (!acc) { db.prepare('INSERT INTO lqt(user,balance,total_income,updated) VALUES(?,?,?,?)').run(uid, 0, 0, now()); acc = db.prepare('SELECT * FROM lqt WHERE user=?').get(uid); }
+      const logs = db.prepare('SELECT * FROM lqt_logs WHERE user=? ORDER BY id DESC LIMIT 50').all(uid);
+      // 昨日收益模拟：按余额的 0.005% 计（虚拟演示）
+      const yesterday = Math.floor(acc.balance * 0.00005);
+      return send(res, 200, { balance: acc.balance, totalIncome: acc.total_income, yesterday, logs });
+    }
+
+    if (p === '/api/lqt/change' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      const amount = Math.floor(+b.amount || 0);
+      const dir = b.dir === 'out' ? 'out' : 'in';
+      if (amount <= 0) return send(res, 400, { error: '金额不正确' });
+      if (me.pay_pass && !checkPass(String(b.payPass || ''), me.pay_pass)) return send(res, 400, { error: '支付密码错误' });
+      let acc = db.prepare('SELECT * FROM lqt WHERE user=?').get(uid);
+      if (!acc) { db.prepare('INSERT INTO lqt(user,balance,total_income,updated) VALUES(?,?,?,?)').run(uid, 0, 0, now()); acc = db.prepare('SELECT * FROM lqt WHERE user=?').get(uid); }
+      if (dir === 'in') {
+        if (me.balance !== -1 && me.balance < amount) return send(res, 400, { error: '零钱余额不足' });
+        if (me.balance !== -1) db.prepare('UPDATE users SET balance = balance - ? WHERE id = ?').run(amount, uid);
+        db.prepare('UPDATE lqt SET balance = balance + ?, updated = ? WHERE user = ?').run(amount, now(), uid);
+      } else {
+        if (acc.balance < amount) return send(res, 400, { error: '零钱通余额不足' });
+        db.prepare('UPDATE lqt SET balance = balance - ?, updated = ? WHERE user = ?').run(amount, now(), uid);
+        if (me.balance !== -1) db.prepare('UPDATE users SET balance = balance + ? WHERE id = ?').run(amount, uid);
+      }
+      db.prepare('INSERT INTO lqt_logs(user,type,amount,created,note) VALUES(?,?,?,?,?)').run(uid, dir, amount, now(), dir === 'in' ? '存入' : '取出');
+      return send(res, 200, { ok: true, lqt: db.prepare('SELECT balance FROM lqt WHERE user=?').get(uid).balance, wallet: me.balance === -1 ? -1 : q.userById.get(uid).balance });
+    }
+
+    if (p === '/api/recharge' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      const phone = String(b.phone || '').trim();
+      const amount = Math.floor(+b.amount || 0);
+      if (!/^1\d{10}$/.test(phone)) return send(res, 400, { error: '手机号不正确' });
+      if (![50, 100, 200, 300, 500].includes(amount)) return send(res, 400, { error: '金额不正确' });
+      if (me.pay_pass && !checkPass(String(b.payPass || ''), me.pay_pass)) return send(res, 400, { error: '支付密码错误' });
+      if (me.balance !== -1 && me.balance < amount) return send(res, 400, { error: '余额不足' });
+      if (me.balance !== -1) db.prepare('UPDATE users SET balance = balance - ? WHERE id = ?').run(amount, uid);
+      const rid = 'rc' + crypto.randomBytes(6).toString('hex');
+      db.prepare('INSERT INTO transfers(id,from_user,to_user,amount,note,created) VALUES(?,?,?,?,?,?)').run(rid, uid, 0, amount, '充值 ' + phone, now());
+      return send(res, 200, { ok: true, phone, amount, balance: me.balance === -1 ? -1 : q.userById.get(uid).balance });
     }
 
     if (p === '/api/paypass/status' && m === 'GET') {
@@ -485,8 +896,8 @@ const server = http.createServer(async (req, res) => {
       if (!ct.startsWith('image/')) return send(res, 400, { error: '只接受图片' });
       const fid = crypto.randomUUID();
       const ext = ct.includes('png') ? 'png' : ct.includes('webp') ? 'webp' : ct.includes('gif') ? 'gif' : 'jpg';
-      fs.writeFileSync(path.join(FILES, fid), buf);
-      q.insFile.run(fid, uid, 'avatar.' + ext, ct, buf.length, now());
+      fs.writeFileSync(path.join(kindDir('avatar'), fid), buf);
+      q.insFile.run(fid, uid, 'avatar.' + ext, ct, buf.length, 'avatar', now());
       q.setAvatar.run(fid, uid);
       return send(res, 200, { avatar: fid });
     }
@@ -500,7 +911,7 @@ const server = http.createServer(async (req, res) => {
         if (!other) return null;
         const u = userPub(other); u.online = on.has(other.id); return u;
       }).filter(Boolean);
-      // 每个用户的好友列表里都有 AI 助手（仅聊天）
+      // 每个用户的好友列表里都有：轻聊公众号 + 小聊 AI 助手
       const ai = q.userById.get(AI_ID);
       if (ai) {
         const aiPub = userPub(ai);
@@ -509,9 +920,24 @@ const server = http.createServer(async (req, res) => {
         aiPub.balance = undefined;
         out.unshift(aiPub);
       }
+      const helper = q.userById.get(AI_HELPER_ID);
+      if (helper) {
+        const hp = userPub(helper);
+        hp.online = true;
+        hp.isAI = true;
+        hp.balance = undefined;
+        out.splice(1, 0, hp);
+      }
       const last = lastMsgs(out.map(u => dmConv(uid, u.id)));
       out.forEach(u => { u.last = last.get(dmConv(uid, u.id)) || null; });
       return send(res, 200, { friends: out });
+    }
+
+    if (p === '/api/user/byusername' && m === 'GET') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const u = q.userByName.get(String(url.searchParams.get('username') || '').trim());
+      if (!u) return send(res, 404, { error: '用户不存在' });
+      return send(res, 200, { user: userPub(u) });
     }
 
     if (p === '/api/friends/add' && m === 'POST') {
@@ -560,6 +986,7 @@ const server = http.createServer(async (req, res) => {
       q.insGroup.run(id, name, uid, now());
       q.addMember.run(id, uid);
       for (const mid of Array.isArray(b.memberIds) ? b.memberIds : []) {
+        if (mid === AI_ID || mid === AI_HELPER_ID) continue; // 系统账号不能入群
         if (Number.isInteger(mid) && q.userById.get(mid)) q.addMember.run(id, mid);
       }
       broadcast({ t: 'group-updated' });
@@ -574,6 +1001,7 @@ const server = http.createServer(async (req, res) => {
       let target = q.userById.get(+b.userId);
       if (!target && b.username) target = q.userByName.get(String(b.username).trim());
       if (!target) return send(res, 404, { error: '用户不存在' });
+      if (target.id === AI_ID || target.id === AI_HELPER_ID) return send(res, 400, { error: '系统账号不能加入群聊' });
       q.addMember.run(g, target.id);
       broadcast({ t: 'group-updated' });
       return send(res, 200, { ok: true });
@@ -593,10 +1021,18 @@ const server = http.createServer(async (req, res) => {
       if (!buf.length) return send(res, 400, { error: 'empty' });
       const ct = (req.headers['content-type'] || 'application/octet-stream').split(';')[0];
       const name = String(url.searchParams.get('name') || '文件').slice(0, 80);
+      // kind 由客户端指定：music / voice / image / video / file
+      let kind = String(url.searchParams.get('kind') || '').toLowerCase();
+      if (!FILE_KINDS.includes(kind) || kind === 'avatar') {
+        if (ct.startsWith('image/')) kind = 'image';
+        else if (ct.startsWith('video/')) kind = 'video';
+        else if (ct.startsWith('audio/')) kind = /语音/.test(name) || /webm|ogg/.test(ct) ? 'voice' : 'music';
+        else kind = 'file';
+      }
       const id = crypto.randomUUID();
-      fs.writeFileSync(path.join(FILES, id), buf);
-      q.insFile.run(id, uid, name, ct, buf.length, now());
-      return send(res, 200, { id, name, mime: ct, size: buf.length, url: '/files/' + id });
+      fs.writeFileSync(path.join(kindDir(kind), id), buf);
+      q.insFile.run(id, uid, name, ct, buf.length, kind, now());
+      return send(res, 200, { id, name, mime: ct, size: buf.length, kind, url: '/files/' + id });
     }
 
     if (p.startsWith('/files/') && m === 'GET') {
@@ -604,13 +1040,30 @@ const server = http.createServer(async (req, res) => {
       if (!me) return send(res, 401, { error: 'unauthorized' });
       const f = q.fileById.get(fid);
       if (!f) return send(res, 404, 'not found', 'text/plain');
-      const fp = path.join(FILES, path.basename(fid));
-      if (!fs.existsSync(fp)) return send(res, 404, 'file missing', 'text/plain');
-      res.writeHead(200, {
-        'Content-Type': f.mime || 'application/octet-stream',
-        'Content-Length': fs.statSync(fp).size,
-        'Content-Disposition': f.name && !f.name.startsWith('avatar') ? `attachment; filename="${encodeURIComponent(f.name)}"` : 'inline',
-      });
+      const fp = filePathOf(f);
+      if (!fp || !fs.existsSync(fp)) return send(res, 404, 'file missing', 'text/plain');
+      const mime = f.mime || 'application/octet-stream';
+      const size = fs.statSync(fp).size;
+      const disp = mime.startsWith('image/') || mime.startsWith('video/') ? 'inline'
+        : (f.name && !f.name.startsWith('avatar') ? `attachment; filename="${encodeURIComponent(f.name)}"` : 'inline');
+      const baseHeaders = { 'Content-Type': mime, 'Accept-Ranges': 'bytes', 'Content-Disposition': disp };
+      const range = req.headers.range;
+      if (range) {
+        const m2 = /bytes=(\d*)-(\d*)/.exec(range);
+        if (m2) {
+          let start = m2[1] ? parseInt(m2[1]) : 0;
+          let end = m2[2] ? parseInt(m2[2]) : size - 1;
+          if (isNaN(start) || start >= size) {
+            res.writeHead(416, { 'Content-Range': 'bytes */' + size });
+            res.end(); return;
+          }
+          end = Math.min(end, size - 1);
+          res.writeHead(206, { ...baseHeaders, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
+          fs.createReadStream(fp, { start, end }).pipe(res);
+          return;
+        }
+      }
+      res.writeHead(200, { ...baseHeaders, 'Content-Length': size });
       fs.createReadStream(fp).pipe(res);
       return;
     }
@@ -619,7 +1072,7 @@ const server = http.createServer(async (req, res) => {
       if (!me) return send(res, 401, { error: 'unauthorized' });
       const b = JSON.parse(await readRaw(req, 20000).then(String));
       const conv = String(b.conv || '').trim();
-      if (!/^(u:\d+:\d+|g[0-9a-f]{10})$/.test(conv)) return send(res, 400, { error: 'bad conv' });
+      if (!/^(u:-?\d+:-?\d+|g[0-9a-f]{10})$/.test(conv)) return send(res, 400, { error: 'bad conv' });
       if (!isMember(conv, uid)) return send(res, 400, { error: '不是会话成员' });
       const type = ['text', 'image', 'file', 'audio'].includes(b.type) ? b.type : 'text';
       const text = type === 'text' ? String(b.text || '').trim().slice(0, 2000) : null;
@@ -635,15 +1088,25 @@ const server = http.createServer(async (req, res) => {
       const msg = msgView(q.msgById.get(Number(r.lastInsertRowid)));
       broadcastMsg(conv, msg);
 
-      // 发给 AI 助手的文本消息，自动生成回复
+      // 发给 AI 公众号 / 小聊的文本消息，自动生成回复
       const convParts = conv.split(':');
-      const aiTarget = conv[0] === 'u' && (convParts[1] === String(AI_ID) || convParts[2] === String(AI_ID));
-      if (aiTarget && type === 'text') {
+      const isOfficialConv = conv[0] === 'u' && (convParts[1] === String(AI_ID) || convParts[2] === String(AI_ID));
+      const isHelperConv = conv[0] === 'u' && (convParts[1] === String(AI_HELPER_ID) || convParts[2] === String(AI_HELPER_ID));
+      if ((isOfficialConv || isHelperConv) && type === 'text') {
         setTimeout(async () => {
           try {
             const history = q.hist.all(conv, 8).reverse().map(r => ({ sender: r.sender, text: r.text }));
-            const replyText = await aiReply(text, history);
-            const ar = q.insMsg.run(conv, AI_ID, 'text', replyText, null, now());
+            let replyText;
+            if (isHelperConv) {
+              // 小聊：先查账号信息，查不到再走 AI 对话
+              const q1 = helperReply(uid, text);
+              replyText = q1 != null ? q1 : await aiReply(text, history);
+            } else {
+              const menuHit = OFFICIAL_MENU.some(m => text && text.includes(m.key));
+              replyText = menuHit ? aiFallback(text) : await aiReply(text, history);
+            }
+            const botId = isHelperConv ? AI_HELPER_ID : AI_ID;
+            const ar = q.insMsg.run(conv, botId, 'text', replyText, null, now());
             const am = msgView(q.msgById.get(Number(ar.lastInsertRowid)));
             broadcastMsg(conv, am);
           } catch (e) { console.error('AI 回复失败', e.message); }
@@ -655,7 +1118,7 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/api/messages/') && m === 'GET') {
       if (!me) return send(res, 401, { error: 'unauthorized' });
       const conv = decodeURIComponent(p.slice('/api/messages/'.length));
-      if (!/^(u:\d+:\d+|g[0-9a-f]{10})$/.test(conv) || !isMember(conv, uid)) return send(res, 404, { error: 'not found' });
+      if (!/^(u:-?\d+:-?\d+|g[0-9a-f]{10})$/.test(conv) || !isMember(conv, uid)) return send(res, 404, { error: 'not found' });
       const limit = Math.min(100, +(url.searchParams.get('limit') || 50));
       const rows = q.hist.all(conv, limit).reverse().map(msgView);
       return send(res, 200, { messages: rows });
@@ -702,6 +1165,18 @@ function postView(post, uid) {
   return {
     id: post.id, user: post.user, userName: u ? u.nickname : '未知', avatar: u ? u.avatar : null,
     text: post.text || '', images, created: post.created,
+    likes, liked, comments,
+  };
+}
+function videoView(v, uid) {
+  const u = q.userById.get(v.user);
+  const f = q.fileById.get(v.file);
+  const likes = db.prepare('SELECT COUNT(*) AS c FROM video_likes WHERE video_id=?').get(v.id).c;
+  const liked = !!db.prepare('SELECT 1 FROM video_likes WHERE video_id=? AND user=?').get(v.id, uid);
+  const comments = db.prepare('SELECT c.id, c.text, c.created, u.nickname AS userName FROM video_comments c JOIN users u ON u.id=c.user WHERE c.video_id=? ORDER BY c.id LIMIT 50').all(v.id);
+  return {
+    id: v.id, user: v.user, userName: u ? u.nickname : '未知', avatar: u ? u.avatar : null,
+    url: f ? '/files/' + f.id : null, caption: v.caption || '', created: v.created,
     likes, liked, comments,
   };
 }
