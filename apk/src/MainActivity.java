@@ -1,10 +1,12 @@
 package com.qingliao.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -13,6 +15,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.webkit.DownloadListener;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -92,10 +95,18 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(true);
         s.setAllowContentAccess(true);
         s.setCacheMode(WebSettings.LOAD_NO_CACHE);
-        // 伪装成非浏览器 UA，绕过 ngrok 免费版的「浏览器警告页」拦截
         s.setUserAgentString("qingliao-app/1.0");
+        // 允许 HTTPS 页面加载 HTTP 局域网资源
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
 
-        webView.setWebViewClient(new WebViewClient());
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
+                if (failingUrl != null && !failingUrl.startsWith("file:")) {
+                    try { view.loadUrl("file:///android_asset/offline.html"); } catch (Exception e) {}
+                }
+            }
+        });
         webView.setDownloadListener(new DownloadListener() {
             @Override
             public void onDownloadStart(String url, String userAgent, String contentDisposition, String mimeType, long contentLength) {
@@ -132,9 +143,50 @@ public class MainActivity extends Activity {
             }
         });
 
+        // JS 桥：服务器地址切换 + 局域网 IP 读取
+        webView.addJavascriptInterface(new NetworkBridge(this), "NetworkBridge");
+        webView.addJavascriptInterface(new BluetoothBridge(this), "BluetoothBridge");
+
         registerReceiver(downloadReceiver, new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE));
 
-        webView.loadUrl(SERVER_URL);
+        SharedPreferences prefs = getSharedPreferences("qingliao", MODE_PRIVATE);
+        final String serverUrl = prefs.getString("server_url", NetworkBridge.PUBLIC_URL);
+        // 每次打开先询问是否有网络，由用户选择
+        new AlertDialog.Builder(this)
+            .setTitle("轻聊")
+            .setMessage("当前手机可以上网吗？\n\n有网：使用在线聊天（好友、群聊、朋友圈等全部功能）\n没网：使用蓝牙聊天（免网络，点对点）")
+            .setCancelable(false)
+            .setPositiveButton("有网，在线聊天", new android.content.DialogInterface.OnClickListener() {
+                @Override public void onClick(android.content.DialogInterface d, int w) { webView.loadUrl(serverUrl); }
+            })
+            .setNegativeButton("没网，蓝牙聊天", new android.content.DialogInterface.OnClickListener() {
+                @Override public void onClick(android.content.DialogInterface d, int w) { webView.loadUrl("file:///android_asset/offline.html"); }
+            })
+            .show();
+    }
+
+    private boolean isNetworkAvailable() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            android.net.NetworkInfo ni = cm.getActiveNetworkInfo();
+            return ni != null && ni.isConnected();
+        } catch (Exception e) { return false; }
+    }
+
+    public void reloadPage() {
+        if (webView == null) return;
+        SharedPreferences prefs = getSharedPreferences("qingliao", MODE_PRIVATE);
+        webView.loadUrl(prefs.getString("server_url", NetworkBridge.PUBLIC_URL));
+    }
+
+    public void evalJs(String js) {
+        if (webView != null) webView.evaluateJavascript(js, null);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
     }
 
     @Override
