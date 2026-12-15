@@ -86,6 +86,13 @@ CREATE TABLE IF NOT EXISTS employees(user INTEGER PRIMARY KEY, dept TEXT, title 
 CREATE TABLE IF NOT EXISTS checkins(id INTEGER PRIMARY KEY AUTOINCREMENT, user INTEGER NOT NULL, date TEXT NOT NULL, time INTEGER NOT NULL, note TEXT);
 CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY, user INTEGER NOT NULL, type TEXT NOT NULL, reason TEXT, created INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending');
 CREATE TABLE IF NOT EXISTS stickers(id TEXT PRIMARY KEY, user INTEGER NOT NULL, file TEXT NOT NULL, name TEXT, created INTEGER NOT NULL);
+-- 小程序：投票/抽签
+CREATE TABLE IF NOT EXISTS votes(id TEXT PRIMARY KEY, conv TEXT, creator INTEGER NOT NULL, question TEXT NOT NULL, options TEXT NOT NULL, created INTEGER NOT NULL, closed INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS vote_records(vote_id TEXT NOT NULL, user INTEGER NOT NULL, opt INTEGER NOT NULL, PRIMARY KEY(vote_id,user));
+-- 小程序：记账
+CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY AUTOINCREMENT, user INTEGER NOT NULL, kind TEXT NOT NULL, amount INTEGER NOT NULL, category TEXT NOT NULL, note TEXT, created INTEGER NOT NULL);
+-- 小程序：待办
+CREATE TABLE IF NOT EXISTS todos(id TEXT PRIMARY KEY, user INTEGER NOT NULL, conv TEXT, title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, due INTEGER, created INTEGER NOT NULL);
 `);
 
 // ---------- AI 配置（独立文件，不写死在代码里）----------
@@ -704,6 +711,93 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true, id });
     }
 
+    // ===== 小程序：投票 =====
+    if (p === '/api/vote/create' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      const question = String(b.question || '').trim().slice(0, 100);
+      const options = Array.isArray(b.options) ? b.options.map(x => String(x).trim().slice(0, 50)).filter(Boolean).slice(0, 10) : [];
+      if (!question || options.length < 2) return send(res, 400, { error: '问题和至少两个选项必填' });
+      const conv = String(b.conv || '').slice(0, 40);
+      const id = 'v' + crypto.randomBytes(6).toString('hex');
+      db.prepare('INSERT INTO votes(id,conv,creator,question,options,created) VALUES(?,?,?,?,?,?)').run(id, conv, uid, question, JSON.stringify(options), now());
+      return send(res, 200, { id });
+    }
+    if (p === '/api/vote/view' && m === 'GET') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const v = db.prepare('SELECT * FROM votes WHERE id=?').get(String(url.searchParams.get('id') || ''));
+      if (!v) return send(res, 404, { error: '投票不存在' });
+      const records = db.prepare('SELECT * FROM vote_records WHERE vote_id=?').all(v.id);
+      const counts = {};
+      records.forEach(r => { counts[r.opt] = (counts[r.opt] || 0) + 1; });
+      const u = q.userById.get(v.creator);
+      return send(res, 200, {
+        id: v.id, question: v.question, options: JSON.parse(v.options), creatorName: u ? u.nickname : '未知',
+        closed: !!v.closed, counts, myVote: records.find(r => r.user === uid) ? records.find(r => r.user === uid).opt : null, total: records.length,
+      });
+    }
+    if (p === '/api/vote/pick' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      const v = db.prepare('SELECT * FROM votes WHERE id=?').get(String(b.id || ''));
+      if (!v) return send(res, 404, { error: '投票不存在' });
+      if (v.closed) return send(res, 400, { error: '投票已结束' });
+      const opt = Math.floor(+b.opt || 0);
+      if (opt < 0 || opt >= JSON.parse(v.options).length) return send(res, 400, { error: '选项无效' });
+      db.prepare('INSERT OR REPLACE INTO vote_records(vote_id,user,opt) VALUES(?,?,?)').run(v.id, uid, opt);
+      return send(res, 200, { ok: true });
+    }
+
+    // ===== 小程序：记账 =====
+    if (p === '/api/ledger/add' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      const kind = b.kind === 'income' ? 'income' : 'expense';
+      const amount = Math.floor(+b.amount || 0);
+      if (amount <= 0) return send(res, 400, { error: '金额无效' });
+      const category = String(b.category || '其它').slice(0, 20);
+      db.prepare('INSERT INTO ledger(user,kind,amount,category,note,created) VALUES(?,?,?,?,?,?)').run(uid, kind, amount, category, String(b.note || '').slice(0, 100), now());
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/ledger/list' && m === 'GET') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const rows = db.prepare('SELECT * FROM ledger WHERE user=? ORDER BY created DESC LIMIT 200').all(uid);
+      return send(res, 200, { items: rows });
+    }
+    if (p === '/api/ledger/stats' && m === 'GET') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const rows = db.prepare("SELECT kind, SUM(amount) total, category FROM ledger WHERE user=? AND created >= ? GROUP BY kind, category").all(uid, now() - 30 * 864e5);
+      return send(res, 200, { stats: rows });
+    }
+
+    // ===== 小程序：待办 =====
+    if (p === '/api/todo/add' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      const title = String(b.title || '').trim().slice(0, 200);
+      if (!title) return send(res, 400, { error: '标题不能为空' });
+      const id = 'td' + crypto.randomBytes(6).toString('hex');
+      db.prepare('INSERT INTO todos(id,user,conv,title,due,created) VALUES(?,?,?,?,?,?)').run(id, uid, String(b.conv || '').slice(0, 40), title, +(b.due || 0) || null, now());
+      return send(res, 200, { id });
+    }
+    if (p === '/api/todo/list' && m === 'GET') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const rows = db.prepare('SELECT * FROM todos WHERE user=? ORDER BY done, created DESC LIMIT 100').all(uid);
+      return send(res, 200, { items: rows });
+    }
+    if (p === '/api/todo/update' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      db.prepare('UPDATE todos SET done=? WHERE id=? AND user=?').run(b.done ? 1 : 0, String(b.id || ''), uid);
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/todo/delete' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      db.prepare('DELETE FROM todos WHERE id=? AND user=?').run(String(b.id || ''), uid);
+      return send(res, 200, { ok: true });
+    }
+
     if (p === '/api/official/menu' && m === 'GET') {
       if (!me) return send(res, 401, { error: 'unauthorized' });
       return send(res, 200, { name: OFFICIAL_NAME, menu: OFFICIAL_MENU });
@@ -1074,17 +1168,17 @@ const server = http.createServer(async (req, res) => {
       const conv = String(b.conv || '').trim();
       if (!/^(u:-?\d+:-?\d+|g[0-9a-f]{10})$/.test(conv)) return send(res, 400, { error: 'bad conv' });
       if (!isMember(conv, uid)) return send(res, 400, { error: '不是会话成员' });
-      const type = ['text', 'image', 'file', 'audio'].includes(b.type) ? b.type : 'text';
-      const text = type === 'text' ? String(b.text || '').trim().slice(0, 2000) : null;
-      const file = type === 'text' ? null : String(b.fileId || '');
-      if (type !== 'text') {
+      const type = ['text', 'image', 'file', 'audio', 'vote'].includes(b.type) ? b.type : 'text';
+      const text = (type === 'text' || type === 'vote') ? String(b.text || '').trim().slice(0, 2000) : null;
+      const file = (type === 'text' || type === 'vote') ? null : String(b.fileId || '');
+      if (file) {
         const f = q.fileById.get(file);
         if (!f || f.user !== uid) return send(res, 400, { error: '文件不存在' });
         if (type === 'image' && !(f.mime || '').startsWith('image/')) return send(res, 400, { error: '不是图片' });
         if (type === 'audio' && !/(audio\/|webm|ogg|mpeg)/.test(f.mime || '')) return send(res, 400, { error: '不是音频' });
       }
-      if (type === 'text' && !text) return send(res, 400, { error: 'empty' });
-      const r = q.insMsg.run(conv, uid, type, text, type === 'text' ? null : file, now());
+      if ((type === 'text' || type === 'vote') && !text) return send(res, 400, { error: 'empty' });
+      const r = q.insMsg.run(conv, uid, type, text, file || null, now());
       const msg = msgView(q.msgById.get(Number(r.lastInsertRowid)));
       broadcastMsg(conv, msg);
 
