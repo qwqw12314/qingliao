@@ -1,7 +1,7 @@
 {
-  "app_version": "1.4.1",
+  "app_version": "1.4.2",
   "app_name": "轻聊",
-  "update_note": "修复视频号布局",
+  "update_note": "修复日志发现的bug：会话加载竞态崩溃、音乐播放器中断错误",
   "apk_url": "/qingliao.apk",
   "admin_usernames": [
     "admin",

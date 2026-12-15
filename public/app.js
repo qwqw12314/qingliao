@@ -1,6 +1,6 @@
 // 轻聊 前端 — 单文件应用
 'use strict';
-const SERVER_VERSION = '1.4.1'; // 与 config.json app_version 同步；变更时更新此值触发老用户更新提示
+const SERVER_VERSION = '1.4.2'; // 与 config.json app_version 同步；变更时更新此值触发老用户更新提示
 const $ = s => document.querySelector(s);
 const S = {
   token: localStorage.getItem('ql_token') || null,
@@ -55,8 +55,9 @@ window.addEventListener('error', e => {
 });
 window.addEventListener('unhandledrejection', e => {
   let m = 'unhandledrejection';
-  try { m = String(e.reason && e.reason.message ? e.reason.message : e.reason); } catch (e2) {}
-  reportLog('promise', m, {});
+  let stack = '';
+  try { m = String(e.reason && e.reason.message ? e.reason.message : e.reason); stack = (e.reason && e.reason.stack) ? String(e.reason.stack).slice(0, 1000) : ''; } catch (e2) {}
+  reportLog('promise', m, { stack });
 });
 
 // ---------- 网络 ----------
@@ -585,16 +586,18 @@ async function openConv(it) {
   const msgsEl = $('#msgs');
   msgsEl.innerHTML = ''; delete msgsEl.dataset.lastday;
   S.msgs = [];
+  const convId = it.id; // 记录本次会话 id，防止加载期间用户返回/切换导致错乱
   try {
     const j = await get(`/api/messages/${encodeURIComponent(it.id)}?limit=50`);
+    if (!S.conv || S.conv.id !== convId) return; // 用户已返回或切换会话，丢弃结果
     S.msgs = j.messages;
     for (const msg of j.messages) appendMsgEl(msg, true);
     scrollBottom(true);
   } catch (e) {
     reportLog('conv-error', '打开会话失败 conv=' + it.id + ' kind=' + it.kind + ' err=' + e.message, {});
-    $('#msgs').innerHTML = `<div class="sec">加载失败：${e.message}</div>`;
+    if (S.conv && S.conv.id === convId) $('#msgs').innerHTML = `<div class="sec">加载失败：${e.message}</div>`;
   }
-  refreshMain();
+  if (S.conv && S.conv.id === convId) refreshMain();
 }
 function renderChatHead() {
   $('#chatTitle').textContent = S.conv.title;
@@ -652,7 +655,7 @@ function appendMsgEl(msg, initial) {
   }
   const wrap = document.createElement('div');
   wrap.className = 'm ' + (msg.sender === S.me?.id ? 'me' : '');
-  if (msg.sender !== S.me?.id && S.conv.kind === 'group' && !initial) {
+  if (msg.sender !== S.me?.id && S.conv && S.conv.kind === 'group' && !initial) {
     const who = document.createElement('div'); who.className = 'who'; who.textContent = msg.senderName;
     wrap.append(who);
   }
@@ -1322,8 +1325,11 @@ musicAudio.ontimeupdate = () => {
   if (musicAudio.duration) $('#mpSeek').value = Math.round(musicAudio.currentTime / musicAudio.duration * 100);
 };
 $('#mpPlay').onclick = () => {
-  if (musicAudio.paused) { musicAudio.play(); $('#mpPlay').textContent = '⏸'; }
-  else { musicAudio.pause(); $('#mpPlay').textContent = '▶️'; }
+  if (musicAudio.paused) {
+    const p = musicAudio.play();
+    if (p && p.catch) p.catch(() => {});
+    $('#mpPlay').textContent = '⏸';
+  } else { musicAudio.pause(); $('#mpPlay').textContent = '▶️'; }
 };
 $('#mpPrev').onclick = () => playSong(currentSong - 1);
 $('#mpNext').onclick = () => playSong(currentSong + 1);
