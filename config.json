@@ -1,7 +1,7 @@
 {
-  "app_version": "1.4.2",
+  "app_version": "1.5.0",
   "app_name": "轻聊",
-  "update_note": "修复日志发现的bug：会话加载竞态崩溃、音乐播放器中断错误",
+  "update_note": "新增5个小程序：群投票/记账本/天气/小游戏/待办",
   "apk_url": "/qingliao.apk",
   "admin_usernames": [
     "admin",
