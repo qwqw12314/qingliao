@@ -1,6 +1,6 @@
 // 轻聊 前端 — 单文件应用
 'use strict';
-const SERVER_VERSION = '1.4.2'; // 与 config.json app_version 同步；变更时更新此值触发老用户更新提示
+const SERVER_VERSION = '1.5.0'; // 与 config.json app_version 同步；变更时更新此值触发老用户更新提示
 const $ = s => document.querySelector(s);
 const S = {
   token: localStorage.getItem('ql_token') || null,
@@ -676,6 +676,12 @@ function appendMsgEl(msg, initial) {
     let d = {}; try { d = JSON.parse(msg.text || '{}'); } catch {}
     body = document.createElement('div'); body.className = 'bub redpacket-bub';
     body.innerHTML = `<button class="redpacket-card" data-rid="${d.redpacketId || ''}">🧧 ${escapeHtml(d.senderName || '')} 的红包</button>`;
+  } else if (msg.type === 'vote') {
+    let d = {}; try { d = JSON.parse(msg.text || '{}'); } catch {}
+    body = document.createElement('div'); body.className = 'bub';
+    const vb = document.createElement('button'); vb.className = 'vote-msg'; vb.dataset.vid = d.voteId || '';
+    vb.textContent = '🗳️ ' + (d.question || '投票') + ' · 点击查看';
+    body.append(vb);
   } else {
     body = document.createElement('a'); body.className = 'fichip'; body.href = fileUrl(msg.file.id);
     body.setAttribute('download', msg.file?.name || 'file');
@@ -708,6 +714,12 @@ $('#msgs').addEventListener('click', e => {
     post('/api/redpacket/grab', { redpacketId: rpBtn.dataset.rid })
       .then(j => { alert(`🎉 抢到 ${j.amount} 元！`); refreshMe(); })
       .catch(err => alert(err.message));
+    return;
+  }
+  const vBtn = e.target.closest('.vote-msg');
+  if (vBtn) {
+    location.hash = 'vote=' + vBtn.dataset.vid;
+    openMiniApps('vote');
   }
 });
 function fmtSize(n) {
@@ -965,6 +977,11 @@ async function renderMoments() {
     musicCard.innerHTML = `<span class="ve-ic">🎵</span><span class="ve-txt"><b>67音乐</b><small>听歌 · 收藏</small></span><span class="ve-arrow">›</span>`;
     musicCard.onclick = () => openMusic();
     box.append(musicCard);
+    const miniCard = document.createElement('button'); miniCard.className = 'video-entry';
+    miniCard.style.background = 'linear-gradient(135deg,#ff6b35,#c44d1f)';
+    miniCard.innerHTML = `<span class="ve-ic">🧩</span><span class="ve-txt"><b>小程序</b><small>投票 · 记账 · 天气 · 游戏 · 待办</small></span><span class="ve-arrow">›</span>`;
+    miniCard.onclick = () => openMiniApps();
+    box.append(miniCard);
     const compose = document.createElement('button');
     compose.className = 'moment-compose';
     compose.textContent = '✍️ 发动态';
@@ -1352,6 +1369,287 @@ $('#musicPick').onchange = async e => {
   } catch (err) { alert('上传失败：' + err.message); }
 };
 $('#musicBack').onclick = () => { musicAudio.pause(); show('s-main'); renderMoments(); };
+
+// ===== 小程序中心 =====
+let miniPage = 'home';
+const MINI_APPS = [
+  { id: 'vote', ic: '🗳️', name: '群投票', color: 'linear-gradient(135deg,#07c160,#06ad56)' },
+  { id: 'ledger', ic: '📒', name: '记账本', color: 'linear-gradient(135deg,#4f8cff,#2f6fd9)' },
+  { id: 'weather', ic: '☀️', name: '天气', color: 'linear-gradient(135deg,#ffb03a,#ff7b3a)' },
+  { id: 'game', ic: '🎮', name: '小游戏', color: 'linear-gradient(135deg,#a855f7,#7b3fd9)' },
+  { id: 'todo', ic: '✅', name: '待办', color: 'linear-gradient(135deg,#f0568a,#c33d6a)' },
+];
+function openMiniApps(page) {
+  miniPage = page || 'home';
+  show('s-mini');
+  renderMini();
+}
+function renderMini() {
+  const body = $('#miniBody'); body.innerHTML = '';
+  const titles = { home: '🧩 小程序', vote: '群投票', ledger: '记账本', weather: '天气', game: '小游戏', todo: '待办' };
+  $('#miniTitle').textContent = titles[miniPage] || '小程序';
+  $('#miniActions').innerHTML = miniPage === 'home' ? '' : '<button id="mini-home">🏠</button>';
+  if ($('#mini-home')) $('#mini-home').onclick = () => openMiniApps('home');
+  if (miniPage === 'home') {
+    const grid = document.createElement('div'); grid.className = 'mini-grid'; grid.style.cssText = 'margin:12px;padding:12px 0';
+    for (const a of MINI_APPS) {
+      const b = document.createElement('button'); b.className = 'mini-app';
+      b.innerHTML = `<span class="ma-ic" style="background:${a.color}">${a.ic}</span><span class="ma-name">${a.name}</span>`;
+      b.onclick = () => openMiniApps(a.id);
+      grid.append(b);
+    }
+    body.append(grid);
+    return;
+  }
+  if (miniPage === 'vote') return miniVote(body);
+  if (miniPage === 'ledger') return miniLedger(body);
+  if (miniPage === 'weather') return miniWeather(body);
+  if (miniPage === 'game') return miniGame(body);
+  if (miniPage === 'todo') return miniTodo(body);
+}
+
+// --- 群投票 ---
+async function miniVote(body) {
+  const hash = location.hash.match(/vote=([^&]+)/);
+  if (hash) {
+    // 查看投票
+    try {
+      const v = await get('/api/vote/view?id=' + encodeURIComponent(hash[1]));
+      const card = document.createElement('div'); card.className = 'svc-card';
+      let html = `<h3>${escapeHtml(v.question)}</h3><div class="ri-last" style="margin:6px 0 14px">发起人：${escapeHtml(v.creatorName)} · ${v.total} 人参与</div>`;
+      v.options.forEach((o, i) => {
+        const cnt = v.counts[i] || 0;
+        const pct = v.total ? Math.round(cnt / v.total * 100) : 0;
+        html += `<div class="vote-opt ${v.myVote === i ? 'sel' : ''}" data-i="${i}"><span style="flex:1">${escapeHtml(o)}${v.myVote === i ? ' ✅' : ''}</span><b>${cnt} 票 ${pct}%</b><div class="vote-bar" style="width:100%"><i style="width:${pct}%"></i></div></div>`;
+      });
+      card.innerHTML = html; body.append(card);
+      card.querySelectorAll('.vote-opt').forEach(el => {
+        el.onclick = async () => {
+          if (v.closed) { alert('投票已结束'); return; }
+          try { await post('/api/vote/pick', { id: v.id, opt: +el.dataset.i }); miniVote(body); }
+          catch (e) { alert(e.message); }
+        };
+      });
+      const back = document.createElement('button'); back.className = 'moment-compose';
+      back.style.cssText = 'width:calc(100% - 32px);margin:8px 16px'; back.textContent = '返回投票列表';
+      back.onclick = () => { location.hash = ''; miniVote(body); };
+      body.append(back);
+    } catch (e) { body.innerHTML = '<div class="sec">投票加载失败：' + escapeHtml(e.message) + '</div>'; }
+    return;
+  }
+  // 发起投票
+  const card = document.createElement('div'); card.className = 'svc-card';
+  card.innerHTML = `<h3>发起投票</h3>
+    <input type="text" id="v-q" placeholder="投票问题（如：今晚吃啥？）">
+    <div id="v-opts"></div>
+    <button class="ghost" id="v-add" style="margin:6px 0">＋ 添加选项</button>
+    <button class="primary" id="v-create" style="width:100%">发起投票</button>`;
+  body.append(card);
+  const optsBox = $('#v-opts');
+  const addOpt = (val) => { const i = optsBox.children.length; const inp = document.createElement('input'); inp.type = 'text'; inp.className = 'v-opt'; inp.placeholder = '选项 ' + (i + 1); inp.value = val || ''; optsBox.append(inp); };
+  addOpt(); addOpt();
+  $('#v-add').onclick = () => { if (optsBox.children.length < 10) addOpt(); };
+  $('#v-create').onclick = async () => {
+    const q = $('#v-q').value.trim();
+    const options = [...optsBox.querySelectorAll('.v-opt')].map(i => i.value.trim()).filter(Boolean);
+    if (!q || options.length < 2) { alert('请填问题和至少两个选项'); return; }
+    const conv = S.conv ? S.conv.id : '';
+    try {
+      const j = await post('/api/vote/create', { question: q, options, conv });
+      // 发一条投票消息到当前会话（如果有）
+      if (S.conv) {
+        const payload = JSON.stringify({ voteId: j.id, question: q });
+        const mj = await post('/api/messages/send', { conv: S.conv.id, type: 'vote', text: payload });
+        S.sent.add(mj.msg.id); onIncoming(mj.msg);
+      }
+      alert('投票已发起');
+      location.hash = 'vote=' + j.id; miniVote(body);
+    } catch (e) { alert(e.message); }
+  };
+}
+
+// --- 记账本 ---
+async function miniLedger(body) {
+  try {
+    const [lst, st] = await Promise.all([get('/api/ledger/list'), get('/api/ledger/stats')]);
+    const income = st.stats.filter(x => x.kind === 'income').reduce((a, b) => a + b.total, 0);
+    const expense = st.stats.filter(x => x.kind === 'expense').reduce((a, b) => a + b.total, 0);
+    const card = document.createElement('div'); card.className = 'svc-card';
+    card.innerHTML = `<div style="display:flex;justify-content:space-around;text-align:center">
+        <div><div style="font-size:12px;color:#888">本月收入</div><div style="font-size:22px;color:var(--accent);font-weight:700">${income}</div></div>
+        <div><div style="font-size:12px;color:#888">本月支出</div><div style="font-size:22px;color:var(--bad);font-weight:700">${expense}</div></div>
+        <div><div style="font-size:12px;color:#888">结余</div><div style="font-size:22px;font-weight:700">${income - expense}</div></div>
+      </div>`;
+    body.append(card);
+    const add = document.createElement('div'); add.className = 'svc-card';
+    add.innerHTML = `<div style="display:flex;gap:8px;margin-bottom:8px">
+        <button class="ghost lg-kind on" data-k="expense" style="flex:1">支出</button>
+        <button class="ghost lg-kind" data-k="income" style="flex:1">收入</button>
+      </div>
+      <input type="number" id="lg-amt" placeholder="金额" inputmode="numeric">
+      <input type="text" id="lg-cat" placeholder="分类（餐饮/交通/购物…）">
+      <input type="text" id="lg-note" placeholder="备注（可选）">
+      <button class="primary" id="lg-add" style="width:100%">记一笔</button>`;
+    body.append(add);
+    let kind = 'expense';
+    add.querySelectorAll('.lg-kind').forEach(b => b.onclick = () => { kind = b.dataset.k; add.querySelectorAll('.lg-kind').forEach(x => x.classList.toggle('on', x === b)); });
+    $('#lg-add').onclick = async () => {
+      const amount = Math.floor(+$('#lg-amt').value);
+      if (!amount) { alert('请输入金额'); return; }
+      try { await post('/api/ledger/add', { kind, amount, category: $('#lg-cat').value.trim() || '其它', note: $('#lg-note').value.trim() }); miniLedger(body); }
+      catch (e) { alert(e.message); }
+    };
+    const list = document.createElement('div'); list.className = 'svc-card';
+    list.innerHTML = '<h3 style="margin-bottom:8px">最近记录</h3>';
+    if (!lst.items.length) list.innerHTML += '<div class="sec">还没有记录</div>';
+    for (const it of lst.items) {
+      const row = document.createElement('div'); row.className = 'ledger-row';
+      row.innerHTML = `<span style="font-size:20px">${it.kind === 'income' ? '💰' : '💸'}</span><span class="lr-cat">${escapeHtml(it.category)}<div class="ri-last" style="font-size:12px">${escapeHtml(it.note || '')} · ${fmtTime(it.created)}</div></span><span class="lr-amt ${it.kind}">${it.kind === 'income' ? '+' : '-'}${it.amount}</span>`;
+      list.append(row);
+    }
+    body.append(list);
+  } catch (e) { body.innerHTML = '<div class="sec">加载失败：' + escapeHtml(e.message) + '</div>'; }
+}
+
+// --- 天气 ---
+async function miniWeather(body) {
+  const card = document.createElement('div');
+  card.innerHTML = `<div class="svc-card">
+    <input type="text" id="wt-city" placeholder="输入城市名（如：北京）" value="北京">
+    <button class="primary" id="wt-go" style="width:100%">查询天气</button>
+  </div><div id="wt-result"></div>`;
+  body.append(card);
+  const query = async () => {
+    const city = $('#wt-city').value.trim() || '北京';
+    const res = $('#wt-result'); res.innerHTML = '<div class="sec">查询中…</div>';
+    try {
+      // 用 Open-Meteo 免费 API（先地理编码再天气）
+      const geo = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=zh`).then(r => r.json());
+      if (!geo.results || !geo.results.length) { res.innerHTML = '<div class="sec">找不到该城市</div>'; return; }
+      const { latitude, longitude, name } = geo.results[0];
+      const w = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto`).then(r => r.json());
+      const codes = { 0: '☀️ 晴', 1: '🌤️ 多云', 2: '⛅ 多云', 3: '☁️ 阴', 45: '🌫️ 雾', 51: '🌦️ 小雨', 61: '🌧️ 中雨', 80: '🌦️ 阵雨', 95: '⛈️ 雷阵雨' };
+      const desc = codes[w.current.weather_code] || '🌤️';
+      const shareText = `${name} ${Math.round(w.current.temperature_2m)}°C ${desc}，今日 ${Math.round(w.daily.temperature_2m_min[0])}~${Math.round(w.daily.temperature_2m_max[0])}°C`;
+      res.innerHTML = `<div class="weather-card">
+        <div class="weather-city">${escapeHtml(name)}</div>
+        <div class="weather-temp">${Math.round(w.current.temperature_2m)}°</div>
+        <div class="weather-desc">${desc} · 今日 ${Math.round(w.daily.temperature_2m_min[0])}~${Math.round(w.daily.temperature_2m_max[0])}°C</div>
+      </div><button class="moment-compose" id="wt-share" style="width:calc(100% - 32px);margin:12px 16px;text-align:center">📤 分享到聊天</button>`;
+      $('#wt-share').onclick = () => {
+        if (!S.conv) { alert('请先进入一个聊天'); return; }
+        post('/api/messages/send', { conv: S.conv.id, type: 'text', text: '🌤️ ' + shareText }).then(j => { S.sent.add(j.msg.id); onIncoming(j.msg); show('s-chat'); });
+      };
+    } catch (e) { res.innerHTML = '<div class="sec">查询失败：' + escapeHtml(e.message) + '（需要网络）</div>'; }
+  };
+  $('#wt-go').onclick = query;
+  query();
+}
+
+// --- 小游戏 ---
+function miniGame(body) {
+  const card = document.createElement('div'); card.className = 'svc-card';
+  card.innerHTML = `<div class="mini-grid" style="grid-template-columns:repeat(2,1fr)">
+    <button class="mini-app" id="g-2048"><span class="ma-ic" style="background:linear-gradient(135deg,#ffb03a,#ff7b3a)">🔢</span><span class="ma-name">2048</span></button>
+    <button class="mini-app" id="g-guess"><span class="ma-ic" style="background:linear-gradient(135deg,#4f8cff,#2f6fd9)">🤔</span><span class="ma-name">猜数字</span></button>
+    <button class="mini-app" id="g-rps"><span class="ma-ic" style="background:linear-gradient(135deg,#a855f7,#7b3fd9)">✊</span><span class="ma-name">猜拳</span></button>
+  </div>`;
+  body.append(card);
+  $('#g-2048').onclick = () => game2048(body);
+  $('#g-guess').onclick = () => gameGuess(body);
+  $('#g-rps').onclick = () => gameRps(body);
+}
+function game2048(body) {
+  body.innerHTML = '';
+  const wrap = document.createElement('div'); wrap.className = 'svc-card';
+  wrap.innerHTML = `<h3>2048 <span id="g-score" style="float:right;color:var(--accent)">0</span></h3>
+    <div class="game-board" id="gb"></div>
+    <div class="ri-last" style="text-align:center;margin-top:8px">点击格子或用方向键滑动合并，目标 2048</div>`;
+  body.append(wrap);
+  let grid = Array(16).fill(0), score = 0;
+  const spawn = () => { const empty = grid.map((v, i) => v ? -1 : i).filter(i => i >= 0); if (!empty.length) return; grid[empty[Math.floor(Math.random() * empty.length)]] = Math.random() < .9 ? 2 : 4; };
+  const draw = () => {
+    const board = $('#gb'); board.innerHTML = '';
+    grid.forEach(v => { const c = document.createElement('div'); c.className = 'game-cell'; c.textContent = v || ''; if (v >= 4) c.style.background = v >= 128 ? '#edc22e' : v >= 32 ? '#f2b179' : '#f9f6f2'; board.append(c); });
+    $('#g-score').textContent = score;
+  };
+  const slide = dir => {
+    let moved = false;
+    for (let i = 0; i < 4; i++) {
+      let line = [];
+      for (let j = 0; j < 4; j++) { const idx = dir === 'left' || dir === 'right' ? i * 4 + (dir === 'left' ? j : 3 - j) : (dir === 'up' ? j : 3 - j) * 4 + i; line.push(grid[idx]); }
+      let vals = line.filter(v => v);
+      if (dir === 'right' || dir === 'down') vals.reverse();
+      const merged = [];
+      for (let k = 0; k < vals.length; k++) { if (vals[k] === vals[k + 1]) { merged.push(vals[k] * 2); score += vals[k] * 2; k++; } else merged.push(vals[k]); }
+      if (dir === 'right' || dir === 'down') merged.reverse();
+      while (merged.length < 4) merged.push(0);
+      merged.forEach((v, j) => { const idx = dir === 'left' || dir === 'right' ? i * 4 + (dir === 'left' ? j : 3 - j) : (dir === 'up' ? j : 3 - j) * 4 + i; if (grid[idx] !== v) moved = true; grid[idx] = v; });
+    }
+    if (moved) { spawn(); draw(); }
+  };
+  const handler = e => { const map = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }; if (map[e.key]) { e.preventDefault(); slide(map[e.key]); } };
+  window.addEventListener('keydown', handler);
+  wrap.querySelector('.ri-last').innerHTML = '点击下面按钮滑动：<button class="ghost" data-d="left">←</button> <button class="ghost" data-d="up">↑</button> <button class="ghost" data-d="down">↓</button> <button class="ghost" data-d="right">→</button>';
+  wrap.querySelectorAll('[data-d]').forEach(b => b.onclick = () => slide(b.dataset.d));
+  spawn(); spawn(); draw();
+}
+function gameGuess(body) {
+  body.innerHTML = '';
+  const card = document.createElement('div'); card.className = 'svc-card';
+  const target = Math.floor(Math.random() * 100) + 1;
+  card.innerHTML = `<h3>猜数字（1-100）</h3><input type="number" id="gg-in" placeholder="输入你猜的数字"><button class="primary" id="gg-ok" style="width:100%">猜</button><div id="gg-res" style="margin-top:12px;min-height:24px"></div>`;
+  body.append(card);
+  let tries = 0;
+  $('#gg-ok').onclick = () => {
+    const n = +$('#gg-in').value; tries++;
+    const res = $('#gg-res');
+    if (n === target) res.innerHTML = `🎉 猜对了！用了 ${tries} 次`;
+    else res.textContent = n < target ? '📈 太小了，再大点' : '📉 太大了，再小点';
+  };
+}
+function gameRps(body) {
+  body.innerHTML = '';
+  const card = document.createElement('div'); card.className = 'svc-card';
+  card.innerHTML = `<h3>猜拳（你 vs 电脑）</h3><div style="display:flex;gap:10px;justify-content:center;margin:16px 0">
+    <button class="ghost rps" data-v="0" style="font-size:28px">✊</button>
+    <button class="ghost rps" data-v="1" style="font-size:28px">✌️</button>
+    <button class="ghost rps" data-v="2" style="font-size:28px">🖐️</button>
+  </div><div id="rps-res" style="text-align:center;font-size:16px;min-height:30px"></div>`;
+  body.append(card);
+  const names = ['石头', '剪刀', '布'];
+  card.querySelectorAll('.rps').forEach(b => b.onclick = () => {
+    const me = +b.dataset.v, cpu = Math.floor(Math.random() * 3);
+    const win = (me - cpu + 3) % 3 === 1;
+    $('#rps-res').innerHTML = `你：${names[me]} ${b.textContent}<br>电脑：${names[cpu]} ${['✊','✌️','🖐️'][cpu]}<br><b style="color:${me === cpu ? '#888' : win ? 'var(--accent)' : 'var(--bad)'}">${me === cpu ? '平局' : win ? '你赢了 🎉' : '你输了'}</b>`;
+  });
+}
+
+// --- 待办 ---
+async function miniTodo(body) {
+  try {
+    const j = await get('/api/todo/list');
+    const card = document.createElement('div'); card.className = 'svc-card';
+    card.innerHTML = `<h3>新建待办</h3><input type="text" id="td-title" placeholder="要做的事…"><button class="primary" id="td-add" style="width:100%">添加</button>`;
+    body.append(card);
+    $('#td-add').onclick = async () => {
+      const title = $('#td-title').value.trim(); if (!title) return;
+      try { await post('/api/todo/add', { title, conv: S.conv ? S.conv.id : '' }); miniTodo(body); } catch (e) { alert(e.message); }
+    };
+    const list = document.createElement('div'); list.className = 'svc-card';
+    list.innerHTML = '<h3 style="margin-bottom:8px">我的待办</h3>';
+    if (!j.items.length) list.innerHTML += '<div class="sec">还没有待办</div>';
+    for (const t of j.items) {
+      const row = document.createElement('div'); row.className = 'todo-row' + (t.done ? ' done' : '');
+      row.innerHTML = `<input type="checkbox" class="td-chk" ${t.done ? 'checked' : ''}><span class="todo-title">${escapeHtml(t.title)}</span><button class="td-del" style="color:var(--bad)">✕</button>`;
+      row.querySelector('.td-chk').onchange = async e => { await post('/api/todo/update', { id: t.id, done: e.target.checked ? 1 : 0 }); miniTodo(body); };
+      row.querySelector('.td-del').onclick = async () => { await post('/api/todo/delete', { id: t.id }); miniTodo(body); };
+      list.append(row);
+    }
+    body.append(list);
+  } catch (e) { body.innerHTML = '<div class="sec">加载失败：' + escapeHtml(e.message) + '</div>'; }
+}
+$('#miniBack').onclick = () => show('s-main');
 
 function openVideoFeed() {
   show('s-video');
