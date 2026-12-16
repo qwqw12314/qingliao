@@ -474,3 +474,18 @@ body:not(.glass-on) .auth{border-radius:12px}
 .fr-btns button{padding:5px 12px;border-radius:8px;font-size:13px}
 .fr-accept{background:var(--accent);color:#fff}
 .fr-reject{background:var(--panel2);color:var(--sub)}
+/* 多人通话网格 */
+.room-grid{position:absolute;inset:0;display:grid;grid-template-columns:repeat(2,1fr);gap:6px;padding:56px 8px 80px;overflow-y:auto;align-content:start}
+.room-tile{position:relative;background:#1a1a1a;border-radius:12px;overflow:hidden;aspect-ratio:3/4}
+.room-tile video{width:100%;height:100%;object-fit:cover;background:#000}
+.room-tile .rt-name{position:absolute;bottom:6px;left:8px;color:#fff;font-size:12px;text-shadow:0 1px 4px #000;background:rgba(0,0,0,.4);padding:2px 8px;border-radius:8px}
+#vScreen{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;z-index:4}
+/* 微信风格设置页 */
+.wx-settings{margin:-18px}
+.wx-group{background:#fff;border-radius:12px;margin:12px 0;overflow:hidden}
+.wx-row{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid #f2f2f2;font-size:15px;cursor:pointer;min-height:48px}
+.wx-row:last-child{border-bottom:0}
+.wx-row:active{background:#f7f7f7}
+.wx-val{color:var(--sub);display:flex;align-items:center;gap:6px}
+#pf-av{width:40px;height:40px;border-radius:6px;background:var(--panel2);display:inline-flex;align-items:center;justify-content:center;overflow:hidden;color:var(--text)}
+#pf-av img{width:100%;height:100%;object-fit:cover}

@@ -361,6 +361,7 @@ function readRaw(req, limit = 20 * 1024 * 1024) {
 
 // ---------- 在线状态 & WS ----------
 const conns = new Map(); // uid -> Set<ws>
+const rooms = new Map(); // roomId -> Set<uid>（多人语音/视频通话房间）
 const online = () => [...conns.keys()];
 function sendTo(uid, obj) {
   const s = conns.get(uid); if (!s) return;
@@ -1359,8 +1360,41 @@ wss.on('connection', (ws, req) => {
     if (m.t === 'relay' && Number.isInteger(m.to) && m.data !== undefined) {
       sendTo(m.to, { t: 'relay', from: uid, data: m.data });
     }
+    // 多人通话房间
+    if (m.t === 'room-join') {
+      const rid = String(m.room || '').slice(0, 40);
+      if (!rooms.has(rid)) rooms.set(rid, new Set());
+      const members = rooms.get(rid);
+      // 通知新成员：房间里已有谁
+      sendTo(uid, { t: 'room-peers', room: rid, peers: [...members] });
+      // 通知房间其他人：有新成员加入
+      for (const mid of members) if (mid !== uid) sendTo(mid, { t: 'room-joined', room: rid, uid });
+      members.add(uid);
+      ws.__room = rid;
+    }
+    if (m.t === 'room-leave' && ws.__room) {
+      const members = rooms.get(ws.__room);
+      if (members) {
+        members.delete(uid);
+        for (const mid of members) sendTo(mid, { t: 'room-left', room: ws.__room, uid });
+        if (!members.size) rooms.delete(ws.__room);
+      }
+      ws.__room = null;
+    }
+    // 房间内广播（SDP/ICE/屏幕共享信令）
+    if (m.t === 'room-relay' && ws.__room && m.data !== undefined) {
+      const members = rooms.get(ws.__room);
+      if (members) for (const mid of members) if (mid !== uid) sendTo(mid, { t: 'room-relay', from: uid, data: m.data });
+    }
   });
   ws.on('close', () => {
+    // 自动离开通话房间
+    if (ws.__room && rooms.has(ws.__room)) {
+      const members = rooms.get(ws.__room);
+      members.delete(uid);
+      for (const mid of members) sendTo(mid, { t: 'room-left', room: ws.__room, uid });
+      if (!members.size) rooms.delete(ws.__room);
+    }
     const s = conns.get(uid);
     if (s) { s.delete(ws); if (!s.size) { conns.delete(uid); broadcast({ t: 'presence', uid, on: false }); } }
   });

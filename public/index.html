@@ -182,7 +182,7 @@
       <div class="act-step" id="upd-info">
         <div class="act-logo">✨</div>
         <h1>新版本已焕然一新</h1>
-        <p style="white-space:pre-line">轻聊 v1.5.1
+        <p style="white-space:pre-line">轻聊 v1.6.0
 
 全新界面与体验，更多好玩的功能等你发现</p>
         <button class="act-start" id="upd-next">下一步</button>
@@ -244,12 +244,15 @@
 
   <!-- 通话 -->
   <section class="screen" id="s-call" hidden>
+    <div id="roomGrid" class="room-grid" hidden></div>
     <video id="vRemote" autoplay playsinline></video>
     <video id="vLocal" autoplay muted playsinline></video>
+    <video id="vScreen" autoplay playsinline hidden></video>
     <div id="callInfo"><div id="callName"></div><div id="callStatus"></div></div>
     <div id="callBtns">
       <button id="btnMute" title="麦克风">🎤</button>
       <button id="btnCam" title="摄像头">📷</button>
+      <button id="btnShare" title="共享屏幕">🖥️</button>
       <button id="btnHangup" class="hangup" title="挂断">✕</button>
     </div>
   </section>

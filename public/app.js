@@ -1,6 +1,6 @@
 // 轻聊 前端 — 单文件应用
 'use strict';
-const SERVER_VERSION = '1.5.1'; // 与 config.json app_version 同步；变更时更新此值触发老用户更新提示
+const SERVER_VERSION = '1.6.0'; // 与 config.json app_version 同步；变更时更新此值触发老用户更新提示
 const $ = s => document.querySelector(s);
 const S = {
   token: localStorage.getItem('ql_token') || null,
@@ -210,6 +210,24 @@ function handleWS(m) {
     if (m.ok) refreshMain();
     return;
   }
+  // 多人通话房间信令
+  if (m.t === 'room-peers' && roomCall) {
+    for (const pid of m.peers) if (pid !== S.me.id) makeRoomPeer(pid, true);
+    return;
+  }
+  if (m.t === 'room-joined' && roomCall) {
+    makeRoomPeer(m.uid, false); // 等对方发起 offer
+    setCallStatus('通话中 · 有人加入');
+    return;
+  }
+  if (m.t === 'room-left' && roomCall) {
+    const pc = roomCall.pcs.get(m.uid);
+    if (pc) { try { pc.close(); } catch (e) {} roomCall.pcs.delete(m.uid); }
+    const tile = document.querySelector(`#roomGrid [data-uid="${m.uid}"]`);
+    if (tile) tile.remove();
+    return;
+  }
+  if (m.t === 'room-relay' && roomCall) { onRoomSignal(m.from, m.data); return; }
   if (m.t === 'relay') { onRelay(m.from, m.data); return; }
 }
 function onIncoming(msg) {
@@ -638,9 +656,11 @@ function renderChatHead() {
     const b2 = document.createElement('button'); b2.textContent = '📹'; b2.title = '视频通话'; b2.onclick = () => startCall(S.conv.peer, 'video');
     acts.append(bt, br, b1, b2);
   } else if (S.conv.kind === 'group') {
+    const bc = document.createElement('button'); bc.textContent = '📞'; bc.title = '群语音通话'; bc.onclick = () => startRoomCall(S.conv.id, S.conv.title, false);
+    const bv = document.createElement('button'); bv.textContent = '📹'; bv.title = '群视频通话'; bv.onclick = () => startRoomCall(S.conv.id, S.conv.title, true);
     const br = document.createElement('button'); br.textContent = '🧧'; br.title = '发红包'; br.onclick = () => redpacketModal();
     const b = document.createElement('button'); b.textContent = '👥'; b.title = '群管理'; b.onclick = () => groupModal();
-    acts.append(br, b);
+    acts.append(bc, bv, br, b);
   }
 }
 // 公众号底部菜单
@@ -1565,15 +1585,21 @@ async function miniWeather(body) {
 // --- 小游戏 ---
 function miniGame(body) {
   const card = document.createElement('div'); card.className = 'svc-card';
-  card.innerHTML = `<div class="mini-grid" style="grid-template-columns:repeat(2,1fr)">
+  card.innerHTML = `<div class="mini-grid" style="grid-template-columns:repeat(3,1fr)">
     <button class="mini-app" id="g-2048"><span class="ma-ic" style="background:linear-gradient(135deg,#ffb03a,#ff7b3a)">🔢</span><span class="ma-name">2048</span></button>
     <button class="mini-app" id="g-guess"><span class="ma-ic" style="background:linear-gradient(135deg,#4f8cff,#2f6fd9)">🤔</span><span class="ma-name">猜数字</span></button>
     <button class="mini-app" id="g-rps"><span class="ma-ic" style="background:linear-gradient(135deg,#a855f7,#7b3fd9)">✊</span><span class="ma-name">猜拳</span></button>
+    <button class="mini-app" id="g-snake"><span class="ma-ic" style="background:linear-gradient(135deg,#07c160,#059a4b)">🐍</span><span class="ma-name">贪吃蛇</span></button>
+    <button class="mini-app" id="g-mine"><span class="ma-ic" style="background:linear-gradient(135deg,#e5484d,#c33d42)">💣</span><span class="ma-name">扫雷</span></button>
+    <button class="mini-app" id="g-24"><span class="ma-ic" style="background:linear-gradient(135deg,#f5a623,#d68910)">➗</span><span class="ma-name">24点</span></button>
   </div>`;
   body.append(card);
   $('#g-2048').onclick = () => game2048(body);
   $('#g-guess').onclick = () => gameGuess(body);
   $('#g-rps').onclick = () => gameRps(body);
+  $('#g-snake').onclick = () => gameSnake(body);
+  $('#g-mine').onclick = () => gameMine(body);
+  $('#g-24').onclick = () => game24(body);
 }
 function game2048(body) {
   body.innerHTML = '';
@@ -1639,6 +1665,97 @@ function gameRps(body) {
     const win = (me - cpu + 3) % 3 === 1;
     $('#rps-res').innerHTML = `你：${names[me]} ${b.textContent}<br>电脑：${names[cpu]} ${['✊','✌️','🖐️'][cpu]}<br><b style="color:${me === cpu ? '#888' : win ? 'var(--accent)' : 'var(--bad)'}">${me === cpu ? '平局' : win ? '你赢了 🎉' : '你输了'}</b>`;
   });
+}
+
+// 贪吃蛇
+function gameSnake(body) {
+  body.innerHTML = '';
+  const card = document.createElement('div'); card.className = 'svc-card';
+  card.innerHTML = `<h3>🐍 贪吃蛇 <span id="sn-score" style="float:right;color:var(--accent)">0</span></h3>
+    <canvas id="sn-canvas" width="240" height="240" style="width:100%;max-width:280px;background:#1a1a1a;border-radius:8px;display:block;margin:auto"></canvas>
+    <div style="display:flex;gap:6px;justify-content:center;margin-top:10px">
+      <button class="ghost snd" data-d="up">↑</button><button class="ghost snd" data-d="left">←</button><button class="ghost snd" data-d="down">↓</button><button class="ghost snd" data-d="right">→</button>
+    </div><div class="ri-last" style="text-align:center;margin-top:6px">方向键或按钮控制</div>`;
+  body.append(card);
+  const cv = $('#sn-canvas'), ctx = cv.getContext('2d');
+  const N = 16, cell = 240 / N;
+  let snake = [{x:8,y:8},{x:7,y:8},{x:6,y:8}], dir = {x:1,y:0}, nextDir = {x:1,y:0}, food = {x:12,y:8}, score = 0, timer = null;
+  const placeFood = () => { do { food = { x: Math.floor(Math.random()*N), y: Math.floor(Math.random()*N) }; } while (snake.some(s => s.x === food.x && s.y === food.y)); };
+  const draw = () => {
+    ctx.fillStyle = '#1a1a1a'; ctx.fillRect(0,0,240,240);
+    ctx.fillStyle = '#e5484d'; ctx.fillRect(food.x*cell+2, food.y*cell+2, cell-4, cell-4);
+    snake.forEach((s,i) => { ctx.fillStyle = i===0 ? '#07c160' : '#4f8cff'; ctx.fillRect(s.x*cell+1, s.y*cell+1, cell-2, cell-2); });
+  };
+  const step = () => {
+    dir = nextDir;
+    const head = { x: snake[0].x + dir.x, y: snake[0].y + dir.y };
+    if (head.x<0||head.x>=N||head.y<0||head.y>=N||snake.some(s=>s.x===head.x&&s.y===head.y)) { clearInterval(timer); ctx.fillStyle='#fff';ctx.font='20px sans-serif';ctx.fillText('游戏结束!',70,120); return; }
+    snake.unshift(head);
+    if (head.x===food.x&&head.y===food.y) { score+=10; $('#sn-score').textContent=score; placeFood(); }
+    else snake.pop();
+    draw();
+  };
+  const setDir = d => { const m={up:{x:0,y:-1},down:{x:0,y:1},left:{x:-1,y:0},right:{x:1,y:0}}; const nd=m[d]; if(nd && !(nd.x===-dir.x&&nd.y===-dir.y)) nextDir=nd; };
+  card.querySelectorAll('.snd').forEach(b=>b.onclick=()=>setDir(b.dataset.d));
+  window.__snHandler = e => { const m={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right'}; if(m[e.key]){e.preventDefault();setDir(m[e.key]);} };
+  window.addEventListener('keydown', window.__snHandler);
+  draw(); timer = setInterval(step, 160);
+}
+
+// 扫雷
+function gameMine(body) {
+  body.innerHTML = '';
+  const card = document.createElement('div'); card.className = 'svc-card';
+  card.innerHTML = `<h3>💣 扫雷 <span id="mn-state" style="float:right;font-size:14px;color:var(--sub)">进行中</span></h3>
+    <div id="mn-grid" style="display:grid;grid-template-columns:repeat(8,1fr);gap:2px;max-width:320px;margin:auto"></div>
+    <button class="ghost" id="mn-reset" style="width:100%;margin-top:10px">重新开始</button>`;
+  body.append(card);
+  const R=8,C=8,M=10;
+  let grid=[], revealed=0, over=false;
+  const init = () => {
+    grid = Array(R*C).fill(0).map(()=>({mine:false,adj:0,rev:false,flag:false}));
+    const cells = [...Array(R*C).keys()].sort(()=>Math.random()-.5).slice(0,M);
+    cells.forEach(i=>grid[i].mine=true);
+    grid.forEach((c,i)=>{ if(!c.mine){ const x=i%C,y=Math.floor(i/C); let n=0; for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const nx=x+dx,ny=y+dy;if(nx>=0&&nx<C&&ny>=0&&ny<R&&grid[ny*C+nx].mine)n++;} c.adj=n; }});
+    revealed=0; over=false; $('#mn-state').textContent='进行中'; draw();
+  };
+  const draw = () => {
+    const g=$('#mn-grid'); g.innerHTML='';
+    grid.forEach((c,i)=>{ const b=document.createElement('button'); b.style.cssText='aspect-ratio:1;border-radius:4px;font-size:12px;font-weight:700;border:1px solid #ddd;background:'+(c.rev?'#f0f0f0':'#4f8cff');
+      b.textContent = c.flag?'🚩':(c.rev?(c.mine?'💣':(c.adj||'')):'');
+      b.onclick=()=>{ if(over||c.flag)return; if(c.mine){over=true;c.rev=true;$('#mn-state').textContent='💥 失败';grid.forEach(x=>{if(x.mine)x.rev=true});draw();return;} reveal(i); };
+      b.oncontextmenu=e=>{e.preventDefault();if(!over&&!c.rev){c.flag=!c.flag;draw();}};
+      g.append(b); });
+  };
+  const reveal = i => { const c=grid[i]; if(c.rev)return; c.rev=true; revealed++; if(c.adj===0){ const x=i%C,y=Math.floor(i/C); for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const nx=x+dx,ny=y+dy;if(nx>=0&&nx<C&&ny>=0&&ny<R&&!grid[ny*C+nx].rev)reveal(ny*C+nx);} } if(revealed===R*C-M){over=true;$('#mn-state').textContent='🎉 成功';} draw(); };
+  $('#mn-reset').onclick=init; init();
+}
+
+// 24点
+function game24(body) {
+  body.innerHTML = '';
+  const card = document.createElement('div'); card.className = 'svc-card';
+  card.innerHTML = `<h3>➗ 24点</h3><div class="ri-last" style="margin:8px 0">用加减乘除和括号让4个数字算出24</div>
+    <div id="g24-nums" style="display:flex;gap:10px;justify-content:center;font-size:28px;font-weight:700;margin:16px 0;color:var(--accent)"></div>
+    <input type="text" id="g24-in" placeholder="输入算式，如 (1+2)*3*4">
+    <button class="primary" id="g24-ok" style="width:100%">验证</button>
+    <div id="g24-res" style="margin-top:12px;text-align:center;min-height:24px"></div>
+    <button class="ghost" id="g24-new" style="width:100%;margin-top:8px">换一组</button>`;
+  body.append(card);
+  let nums=[];
+  const gen = () => { nums=Array(4).fill(0).map(()=>Math.floor(Math.random()*9)+1); $('#g24-nums').textContent=nums.join('  '); };
+  $('#g24-new').onclick=()=>{gen();$('#g24-res').textContent='';};
+  $('#g24-ok').onclick=()=>{
+    const expr=$('#g24-in').value.trim();
+    if(!/^[\d+\-*/().\s]+$/.test(expr)){$('#g24-res').textContent='只能输入数字和 +-*/()';return;}
+    let val; try{val=Function('"use strict";return ('+expr+')')();}catch(e){$('#g24-res').textContent='算式无效';return;}
+    const used=nums.slice();
+    // 粗略检查用到的数字（顺序无关）
+    const inputNums=(expr.match(/\d+/g)||[]).map(Number).sort();
+    if(JSON.stringify(inputNums)!==JSON.stringify(used.slice().sort())){ $('#g24-res').textContent='要把4个数字都用上哦'; return; }
+    $('#g24-res').innerHTML = Math.abs(val-24)<1e-6 ? '<b style="color:var(--accent)">🎉 正确！等于24</b>' : `<span style="color:var(--bad)">结果是 ${val}，不是24</span>`;
+  };
+  gen();
 }
 
 // --- 待办 ---
@@ -2146,32 +2263,32 @@ function profileModal() {
   const me = S.me;
   const isAdmin = me.isAdmin === true;
   const balText = me.balance === -1 ? '∞ 无限' : ((me.balance || 0) + ' 元');
-  const c = openModal(`<h3>我的</h3>
-    <div style="display:flex;gap:12px;align-items:center;margin-bottom:12px">
-      <div class="avatar" id="pf-av" style="width:56px;height:56px;font-size:22px">${me.avatar ? `<img src="${fileUrl(me.avatar)}">` : '👤'}</div>
-      <div style="flex:1">
-        <div class="ri-name"></div>
-        <div class="ri-last" id="pf-uname"></div>
-        <div style="margin-top:4px;font-size:14px;color:var(--accent)">💰 余额：<span id="pf-balance">${balText}</span></div>
-      </div>
+  const c = openModal(`<div class="wx-settings">
+    <h3 style="padding:4px">设置</h3>
+    <div class="wx-group">
+      <div class="wx-row" id="pf-row-avatar"><span>头像</span><span class="wx-val" id="pf-av-wrap"><span id="pf-av">${me.avatar ? `<img src="${fileUrl(me.avatar)}">` : '👤'}</span><span class="me-arrow">›</span></span></div>
+      <div class="wx-row" id="pf-row-nick"><span>昵称</span><span class="wx-val"><input type="text" id="pf-nick" value="${(me.nickname || '').replace(/"/g, '&quot;')}" style="background:transparent;border:0;text-align:right;color:var(--text);width:140px;outline:none"></span></div>
+      <div class="wx-row"><span>微信号</span><span class="wx-val" id="pf-uname"></span></div>
+      <div class="wx-row"><span>余额</span><span class="wx-val" style="color:var(--accent)" id="pf-balance">${balText}</span></div>
     </div>
-    <input type="text" id="pf-nick" value="${(me.nickname || '').replace(/"/g, '&quot;')}" placeholder="昵称">
-    <input type="file" id="pf-file" accept="image/*" hidden>
-    <div class="sec" style="padding:2px 0"><label class="ghost" id="pf-pick" style="display:inline-block;padding:6px 10px;font-size:13px">更换头像</label> <label class="ghost" id="pf-addqr" style="display:inline-block;padding:6px 10px;font-size:13px">我的加好友码</label></div>
-    <div class="sec" style="padding:2px 0;display:flex;gap:8px">
-      <label class="ghost" id="pf-qr" style="display:inline-block;padding:6px 10px;font-size:13px">💳 我的收款码</label>
-      <label class="ghost" id="pf-scan" style="display:inline-block;padding:6px 10px;font-size:13px">📷 扫一扫</label>
+    <div class="wx-group">
+      <div class="wx-row" id="pf-addqr"><span>我的加好友码</span><span class="wx-val">›</span></div>
+      <div class="wx-row" id="pf-qr"><span>我的收款码</span><span class="wx-val">›</span></div>
+      <div class="wx-row" id="pf-scan"><span>扫一扫</span><span class="wx-val">›</span></div>
     </div>
     ${isAdmin ? `
-    <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px">
-      <div style="font-size:15px;font-weight:600;margin-bottom:8px">💰 给用户发钱（管理员）</div>
-      <input type="text" id="grant-user" placeholder="对方用户名">
-      <input type="number" id="grant-amount" placeholder="金额（填负数=扣钱）">
-      <button class="primary" id="grant-btn" style="width:100%;margin-top:4px">发 放</button>
-    </div>` : ''}`);
-  c.querySelector('.ri-name').textContent = me.nickname;
-  $('#pf-uname').textContent = '@' + me.username;
-  $('#pf-pick').onclick = () => $('#pf-file').click();
+    <div class="wx-group">
+      <div class="wx-row"><span style="font-weight:600">💰 给用户发钱（管理员）</span></div>
+      <div style="padding:8px 14px">
+        <input type="text" id="grant-user" placeholder="对方用户名">
+        <input type="number" id="grant-amount" placeholder="金额（填负数=扣钱）">
+        <button class="primary" id="grant-btn" style="width:100%;margin-top:4px">发 放</button>
+      </div>
+    </div>` : ''}
+    <button class="primary" id="pf-save" style="width:100%;margin-top:12px">保存</button>
+    <input type="file" id="pf-file" accept="image/*" hidden>
+  </div>`);
+  $('#pf-row-avatar').onclick = () => $('#pf-file').click();
   $('#pf-addqr').onclick = () => { closeModal(); showQrModal('add'); };
   $('#pf-qr').onclick = () => showQrModal();
   $('#pf-scan').onclick = () => scanQrModal();
@@ -2196,11 +2313,11 @@ function profileModal() {
       } catch (e) { alert(e.message); }
     };
   }
-  const [row, ok] = btnsRow('保存昵称', true);
-  row.prepend(Object.assign(document.createElement('button'), { className: 'ghost', textContent: '退出登录', style: { marginRight: 'auto' } }));
-  row.firstChild.onclick = () => { closeModal(); doLogout(); };
-  c.append(row);
-  ok.onclick = async () => {
+  const logout = document.createElement('button'); logout.className = 'ghost'; logout.textContent = '退出登录';
+  logout.style.cssText = 'width:100%;margin-top:8px;color:var(--bad)';
+  logout.onclick = () => { closeModal(); doLogout(); };
+  c.querySelector('.wx-settings').append(logout);
+  $('#pf-save').onclick = async () => {
     try {
       await post('/api/profile', { nickname: $('#pf-nick').value.trim() });
       me.nickname = $('#pf-nick').value.trim() || me.username;
@@ -2348,7 +2465,7 @@ $('#inReject').onclick = () => {
   const c = S.call; if (c) relay(c.peer, { kind: 'reject' });
   clearTimeout(incomingTimer); $('#incoming').hidden = true; S.call = null;
 };
-$('#btnHangup').onclick = () => hangup(true);
+$('#btnHangup').onclick = () => { if (roomCall) endRoomCall(); else hangup(true); };
 $('#btnMute').onclick = e => {
   const t = S.call?.local?.getAudioTracks()[0]; if (!t) return;
   t.enabled = !t.enabled; e.currentTarget.classList.toggle('on', !t.enabled);
@@ -2358,6 +2475,124 @@ $('#btnCam').onclick = e => {
   const t = S.call?.local?.getVideoTracks()[0]; if (!t) return;
   t.enabled = !t.enabled; e.currentTarget.classList.toggle('on', !t.enabled);
   e.currentTarget.textContent = t.enabled ? '📷' : '📷';
+};
+
+// ===== 多人通话（房间模式 mesh）=====
+let roomCall = null; // { id, peers: Map<uid, pc>, streams: Map<uid, stream>, local, screen }
+async function startRoomCall(groupId, title, video) {
+  if (roomCall || S.call) { alert('已有通话进行中'); return; }
+  try {
+    const local = await navigator.mediaDevices.getUserMedia({ audio: true, video: video ? { width: { ideal: 1280 } } : false });
+    roomCall = { id: groupId, title: title || '群聊通话', peers: new Map(), streams: new Map(), pcs: new Map(), local, screen: null, video, negotiated: new Set() };
+    show('s-call');
+    $('#vRemote').hidden = true; $('#vLocal').hidden = true; $('#vScreen').hidden = true;
+    $('#roomGrid').hidden = false; $('#roomGrid').innerHTML = '';
+    $('#callName').textContent = roomCall.title;
+    $('#callStatus').textContent = '正在加入通话…';
+    $('#btnCam').style.display = video ? '' : 'none';
+    // 本地缩略图
+    addRoomTile(S.me.id, S.me.nickname || '我', local, true);
+    // 加入房间
+    if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ t: 'room-join', room: groupId }));
+    setCallStatus('通话中 · 等待其他人加入');
+  } catch (e) { alert('无法开启通话：' + e.message); roomCall = null; }
+}
+function addRoomTile(uid, name, stream, isLocal) {
+  const grid = $('#roomGrid');
+  let tile = grid.querySelector(`[data-uid="${uid}"]`);
+  if (!tile) {
+    tile = document.createElement('div'); tile.className = 'room-tile'; tile.dataset.uid = uid;
+    tile.innerHTML = `<video autoplay playsinline></video><div class="rt-name">${escapeHtml(name || '成员')}</div>`;
+    grid.append(tile);
+  }
+  tile.querySelector('video').srcObject = stream;
+}
+async function makeRoomPeer(uid, initiator) {
+  if (!roomCall || roomCall.pcs.has(uid)) return roomCall ? roomCall.pcs.get(uid) : null;
+  const pc = new RTCPeerConnection(ICE);
+  roomCall.pcs.set(uid, pc);
+  roomCall.local.getTracks().forEach(t => pc.addTrack(t, roomCall.local));
+  pc.onicecandidate = e => { if (e.candidate) roomRelay(uid, { kind: 'ice', cand: e.candidate }); };
+  pc.ontrack = e => {
+    const stream = e.streams[0];
+    roomCall.streams.set(uid, stream);
+    addRoomTile(uid, uname(uid), stream, false);
+  };
+  if (initiator) {
+    try {
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      roomRelay(uid, { kind: 'sdp', sdp: offer });
+    } catch (e) { console.error(e); }
+  }
+  return pc;
+}
+function roomRelay(to, data) {
+  if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ t: 'room-relay', to, data }));
+}
+async function onRoomSignal(from, data) {
+  if (!roomCall) return;
+  try {
+    if (data.kind === 'ice') {
+      const pc = await makeRoomPeer(from, false);
+      if (pc && pc.remoteDescription) await pc.addIceCandidate(data.cand).catch(() => {});
+      else if (pc) (pc.__iceq = pc.__iceq || []).push(data.cand);
+      return;
+    }
+    if (data.kind === 'sdp') {
+      const pc = await makeRoomPeer(from, false);
+      if (!pc) return;
+      await pc.setRemoteDescription(data.sdp);
+      for (const cand of (pc.__iceq || [])) await pc.addIceCandidate(cand).catch(() => {});
+      pc.__iceq = [];
+      if (data.sdp.type === 'offer') {
+        const ans = await pc.createAnswer();
+        await pc.setLocalDescription(ans);
+        roomRelay(from, { kind: 'sdp', sdp: ans });
+      }
+      setCallStatus('通话中 · ' + roomCall.streams.size + ' 人');
+    }
+  } catch (e) { console.error('room signal error', e); }
+}
+function endRoomCall() {
+  if (!roomCall) return;
+  if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ t: 'room-leave' }));
+  roomCall.local?.getTracks().forEach(t => t.stop());
+  roomCall.screen?.getTracks().forEach(t => t.stop());
+  for (const pc of roomCall.pcs.values()) try { pc.close(); } catch (e) {}
+  roomCall = null;
+  $('#roomGrid').innerHTML = ''; $('#roomGrid').hidden = true;
+  $('#s-call').hidden = true; $('#vScreen').hidden = true;
+}
+// 屏幕共享
+$('#btnShare').onclick = async () => {
+  if (!roomCall) { alert('请先开始群通话'); return; }
+  if (roomCall.screen) { // 停止共享
+    roomCall.screen.getTracks().forEach(t => t.stop());
+    roomCall.screen = null; $('#vScreen').hidden = true;
+    for (const [uid, pc] of roomCall.pcs) {
+      const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video' && s.track !== roomCall.local.getVideoTracks()[0]);
+      if (sender) { await pc.removeTrack(sender); }
+    }
+    alert('已停止屏幕共享'); return;
+  }
+  try {
+    const screen = await navigator.mediaDevices.getDisplayMedia({ video: true });
+    roomCall.screen = screen;
+    $('#vScreen').srcObject = screen; $('#vScreen').hidden = false;
+    const track = screen.getVideoTracks()[0];
+    screen.getTracks().forEach(t => t.onended = () => { if (roomCall) { $('#vScreen').hidden = true; roomCall.screen = null; } });
+    // 用 RTCPeerConnection 的 replaceTrack 把视频轨换成屏幕
+    for (const pc of roomCall.pcs.values()) {
+      const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+      if (sender) await sender.replaceTrack(track);
+      else pc.addTrack(track, screen);
+    }
+    if (!roomCall.pcs.size) { // 还没人，先存着，加入房间时带上
+      roomCall.local.addTrack(track);
+    }
+    alert('开始共享屏幕');
+  } catch (e) { console.error(e); }
 };
 
 // ---------- PWA ----------

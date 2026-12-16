@@ -1,7 +1,7 @@
 {
-  "app_version": "1.5.1",
+  "app_version": "1.6.0",
   "app_name": "轻聊",
-  "update_note": "新增好友申请系统：扫码弹出对方主页、发申请、同意拒绝、关闭申请开关",
+  "update_note": "新增群多人通话/屏幕共享、离线页改微信风格、微信设置页、3个新小游戏",
   "apk_url": "/qingliao.apk",
   "admin_usernames": [
     "admin",
