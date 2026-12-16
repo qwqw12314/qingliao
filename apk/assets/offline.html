@@ -3,92 +3,168 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
-<title>轻聊 · 离线模式</title>
+<title>轻聊</title>
 <style>
-:root{--accent:#07c160;--bg:#ededed;--panel:#fff;--sub:#999;--line:#e6e6e6}
-*{box-sizing:border-box;margin:0;padding:0}
+:root{--accent:#07c160;--bg:#ededed;--panel:#fff;--sub:#999;--line:#e5e5e5;--text:#191919}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 [hidden]{display:none!important}
-body{font:15px/1.55 system-ui,-apple-system,"PingFang SC",sans-serif;background:var(--bg);color:#191919;height:100dvh;display:flex;flex-direction:column;max-width:520px;margin:0 auto}
-.topbar{display:flex;align-items:center;gap:8px;background:var(--panel);padding:10px 14px;border-bottom:1px solid var(--line);min-height:52px}
-.topbar h1{flex:1;font-size:17px;font-weight:600;text-align:center}
-.topbar button{background:#f2f2f2;border-radius:8px;padding:6px 12px;font-size:14px}
-.status{background:#fff8e6;color:#b8860b;font-size:13px;padding:8px 14px;text-align:center}
+body{font:15px/1.5 system-ui,-apple-system,"PingFang SC",sans-serif;background:var(--bg);color:var(--text);height:100dvh;display:flex;flex-direction:column;max-width:520px;margin:0 auto;overflow:hidden}
+/* 顶栏 */
+.topbar{height:52px;display:flex;align-items:center;padding:0 14px;background:#f7f7f7;border-bottom:.5px solid #d9d9d9;flex:none;position:relative}
+.topbar h1{position:absolute;left:0;right:0;text-align:center;font-size:17px;font-weight:600;pointer-events:none}
+.topbar .tb-l,.topbar .tb-r{display:flex;gap:14px;align-items:center;z-index:1}
+.topbar button{background:none;font-size:20px;padding:4px;color:#333}
+.topbar .off-tag{background:#f5a623;color:#fff;font-size:10px;padding:1px 5px;border-radius:4px;margin-left:4px;vertical-align:middle}
+/* 状态条 */
+.status{background:#fffbe8;color:#b8860b;font-size:12px;padding:6px 14px;text-align:center;flex:none}
 .status.on{background:#e8f8ee;color:#07a34f}
-.page{flex:1;overflow-y:auto;display:flex;flex-direction:column}
-.chat-page{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px}
-.m{display:flex;flex-direction:column;align-items:flex-start;max-width:78%}
-.m.me{align-self:flex-end;align-items:flex-end}
-.bub{background:#fff;border-radius:4px 12px 12px 12px;padding:9px 12px;word-break:break-word;white-space:pre-wrap;box-shadow:0 1px 3px rgba(0,0,0,.04)}
-.m.me .bub{background:#95ec69;border-radius:12px 4px 12px 12px}
-.ts{font-size:11px;color:#aaa;margin:2px 4px}
-.row-item{display:flex;align-items:center;gap:12px;padding:14px;background:#fff;border-bottom:1px solid #f2f2f2;cursor:pointer}
-.avatar{width:44px;height:44px;border-radius:8px;background:linear-gradient(135deg,#07c160,#4f8cff);display:flex;align-items:center;justify-content:center;color:#fff;font-size:20px;flex:none}
-.devices{padding:8px 14px}
-.devices button{display:block;width:100%;background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:8px;text-align:left;font-size:14px}
-.tabbar{display:flex;background:#fff;border-top:1px solid var(--line);flex:none;padding-bottom:env(safe-area-inset-bottom)}
-.tbitem{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 0;color:#999;font-size:11px;cursor:pointer}
-.tbitem.on{color:var(--accent)}
-.tbicon{font-size:22px}
-footer{display:flex;gap:8px;padding:10px;background:#fff;border-top:1px solid var(--line)}
-footer input{flex:1;background:#f5f5f5;border:1px solid #eee;border-radius:18px;padding:10px 14px;font-size:15px;outline:none}
-footer button{background:var(--accent);color:#fff;border-radius:18px;padding:10px 18px;font-size:15px}
-.empty{color:#999;text-align:center;padding:40px 20px;line-height:2;font-size:14px}
-.me-head{display:flex;align-items:center;gap:14px;background:#fff;padding:20px 16px;margin:12px;border-radius:14px}
-.me-head .avatar{width:60px;height:60px;font-size:28px}
+/* 页面 */
+.page{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column}
+/* 会话列表 */
+.conv-list{background:#fff}
+.conv-item{display:flex;align-items:center;gap:12px;padding:13px 16px;cursor:pointer;position:relative}
+.conv-item:active{background:#f5f5f5}
+.conv-item::after{content:"";position:absolute;left:72px;right:0;bottom:0;height:.5px;background:#e5e5e5}
+.avatar{width:48px;height:48px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:#fff;font-size:22px;flex:none;position:relative;overflow:hidden}
+.avatar.bt{background:linear-gradient(135deg,#4f8cff,#2f6fd9)}
+.avatar.me{background:linear-gradient(135deg,#07c160,#05a050)}
+.conv-mid{flex:1;min-width:0}
+.conv-name{font-size:16px;font-weight:500;display:flex;align-items:center;gap:4px}
+.conv-last{font-size:13px;color:#999;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.conv-time{font-size:11px;color:#b2b2b2;align-self:flex-start;margin-top:2px}
+.conv-dot{position:absolute;right:16px;bottom:18px;width:8px;height:8px;border-radius:50%;background:#fa5151}
+/* 聊天详情 */
+.chat-page{flex:1;overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:12px}
+.time-sep{text-align:center;font-size:11px;color:#b2b2b2;margin:6px 0}
+.m{display:flex;align-items:flex-start;gap:8px;max-width:82%}
+.m.me{align-self:flex-end;flex-direction:row-reverse}
+.m .avatar{width:38px;height:38px;font-size:17px;border-radius:5px}
+.bub{background:#fff;padding:10px 13px;border-radius:5px;font-size:15px;line-height:1.5;word-break:break-word;white-space:pre-wrap;position:relative;box-shadow:0 1px 2px rgba(0,0,0,.03)}
+.bub::before{content:"";position:absolute;top:12px;left:-5px;border:6px solid transparent;border-right-color:#fff;border-left:0}
+.m.me .bub{background:#95ec69}
+.m.me .bub::before{left:auto;right:-5px;border-right:0;border-left-color:#95ec69}
+/* 输入栏 */
+footer{display:flex;gap:8px;padding:8px 10px;background:#f7f7f7;border-top:.5px solid #d9d9d9;flex:none;align-items:center;padding-bottom:calc(8px + env(safe-area-inset-bottom))}
+footer input{flex:1;background:#fff;border:0;border-radius:6px;padding:10px 12px;font-size:15px;outline:none;height:38px}
+footer button{background:#07c160;color:#fff;border-radius:6px;padding:0 16px;font-size:15px;height:38px;border:0}
+/* 底部导航 */
+.tabbar{display:flex;background:#f7f7f7;border-top:.5px solid #d9d9d9;flex:none;padding-bottom:env(safe-area-inset-bottom)}
+.tbitem{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0 5px;color:#7a7a7a;font-size:10px;cursor:pointer;position:relative}
+.tbitem.on{color:#07c160}
+.tbicon{font-size:24px;line-height:1}
+/* 设备页 */
+.section-title{font-size:13px;color:#888;padding:12px 16px 6px}
+.devices{background:#fff}
+.dev-item{display:flex;align-items:center;gap:12px;padding:14px 16px;cursor:pointer;position:relative}
+.dev-item:active{background:#f5f5f5}
+.dev-item::after{content:"";position:absolute;left:0;right:0;bottom:0;height:.5px;background:#e5e5e5}
+.dev-info{flex:1}
+.dev-name{font-size:15px}
+.dev-addr{font-size:12px;color:#999;margin-top:2px}
+.dev-arrow{color:#c8c8c8}
+/* 我页 */
+.me-head{display:flex;align-items:center;gap:14px;background:#fff;padding:22px 16px;cursor:pointer}
+.me-head .avatar{width:60px;height:60px;font-size:28px;border-radius:8px}
 .me-info{flex:1}
-.me-info b{font-size:18px}
-.me-info .ri-last{font-size:13px;color:var(--sub)}
-.me-item{display:flex;align-items:center;gap:12px;background:#fff;padding:14px 16px;border-bottom:1px solid #f2f2f2;margin:0 12px;font-size:15px}
-.off-badge{background:#f5a623;color:#fff;font-size:10px;padding:1px 5px;border-radius:4px;margin-left:6px}
+.me-name{font-size:19px;font-weight:600}
+.me-wxid{font-size:13px;color:#999;margin-top:4px}
+.me-qr{font-size:20px;color:#999}
+.me-list{background:#fff;margin-top:8px}
+.me-row{display:flex;align-items:center;gap:12px;padding:14px 16px;cursor:pointer;position:relative;font-size:15px}
+.me-row:active{background:#f5f5f5}
+.me-row::after{content:"";position:absolute;left:56px;right:0;bottom:0;height:.5px;background:#e5e5e5}
+.me-row .ic{font-size:20px;width:24px;text-align:center}
+.me-row .val{flex:1}
+.me-row .arrow{color:#c8c8c8}
+.me-row.on{color:#07c160}
+.empty{color:#b2b2b2;text-align:center;padding:50px 30px;line-height:2;font-size:14px}
 </style>
 </head>
 <body>
 <div class="topbar">
-  <h1>轻聊 <span class="off-badge">离线</span></h1>
-  <button id="btnListen">📡 等待连接</button>
-  <button id="btnScan">刷新设备</button>
+  <div class="tb-l"><button id="btnBack" hidden>‹</button></div>
+  <h1 id="topTitle">轻聊<span class="off-tag">离线</span></h1>
+  <div class="tb-r"><button id="btnMore">···</button></div>
 </div>
 <div class="status" id="status">正在检测蓝牙…</div>
 
+<!-- 会话列表 -->
 <div class="page" id="page-chat">
-  <div id="msgs" class="chat-page">
-    <div class="empty">📴 当前处于离线模式<br><br>两部手机都安装轻聊、系统蓝牙配对后<br>一部点「等待连接」，另一部点「刷新设备」连接<br>即可免网络聊天</div>
+  <div class="conv-list">
+    <div class="conv-item" id="convBt">
+      <div class="avatar bt">🔵</div>
+      <div class="conv-mid">
+        <div class="conv-name">蓝牙会话</div>
+        <div class="conv-last" id="convLast">点此连接蓝牙设备开始聊天</div>
+      </div>
+      <div class="conv-time" id="convTime"></div>
+      <div class="conv-dot" id="convDot" hidden></div>
+    </div>
   </div>
+  <div class="empty" id="chatEmpty">📴 离线模式<br>无需网络，通过蓝牙和附近手机聊天<br>先去「通讯录」连接设备</div>
+</div>
+
+<!-- 聊天详情 -->
+<div class="page" id="page-conv" hidden>
+  <div class="chat-page" id="msgs"></div>
   <footer>
-    <input id="input" placeholder="输入消息…" autocomplete="off">
+    <input id="input" placeholder="发消息…" autocomplete="off">
     <button id="send">发送</button>
   </footer>
 </div>
 
+<!-- 通讯录 -->
 <div class="page" id="page-contacts" hidden>
-  <div style="background:#fff;border-bottom:1px solid #eee"><div class="row-item" id="newFriend"><div class="avatar" style="background:#07c160">👤</div><div style="flex:1"><b>蓝牙设备</b><div class="ri-last" style="font-size:12px;color:#999">配对后可免网络聊天</div></div></div></div>
+  <div class="section-title">我的设备</div>
   <div class="devices" id="devlist"></div>
+  <div class="empty" style="font-size:13px">需要先在系统蓝牙设置里<br>和对方手机配对，这里才会显示</div>
 </div>
 
+<!-- 我 -->
 <div class="page" id="page-me" hidden>
-  <div class="me-head">
-    <div class="avatar">我</div>
-    <div class="me-info"><b>轻聊用户</b><div class="ri-last">离线模式 · 蓝牙聊天</div></div>
+  <div class="me-head" id="meProfile">
+    <div class="avatar me">我</div>
+    <div class="me-info"><div class="me-name">轻聊用户</div><div class="me-wxid">离线模式 · 蓝牙聊天</div></div>
+    <div class="me-qr">▦</div>
   </div>
-  <div class="me-item" id="meListen"><span style="width:24px">📡</span><span style="flex:1">等待连接</span><span>›</span></div>
-  <div class="me-item" id="meScan"><span style="width:24px">🔵</span><span style="flex:1">搜索蓝牙设备</span><span>›</span></div>
-  <div class="me-item" id="meAbout"><span style="width:24px">ℹ️</span><span style="flex:1">关于离线模式</span><span>›</span></div>
+  <div class="me-list">
+    <div class="me-row" id="meListen"><span class="ic">📡</span><span class="val">等待连接</span><span class="arrow">›</span></div>
+    <div class="me-row" id="meScan"><span class="ic">🔵</span><span class="val">搜索蓝牙设备</span><span class="arrow">›</span></div>
+    <div class="me-row" id="meStatus"><span class="ic">📶</span><span class="val">连接状态</span><span class="arrow" id="meStatusVal">未连接</span></div>
+  </div>
+  <div class="me-list">
+    <div class="me-row" id="meAbout"><span class="ic">ℹ️</span><span class="val">关于轻聊</span><span class="arrow">›</span></div>
+  </div>
 </div>
 
 <nav class="tabbar">
-  <div class="tbitem on" data-t="chat"><span class="tbicon">💬</span>聊天</div>
+  <div class="tbitem on" data-t="chat"><span class="tbicon">💬</span>微信</div>
   <div class="tbitem" data-t="contacts"><span class="tbicon">👥</span>通讯录</div>
   <div class="tbitem" data-t="me"><span class="tbicon">👤</span>我</div>
 </nav>
 
 <script>
-var connected=false, msgsCleared=false;
-function setStatus(t,on){var e=document.getElementById('status');e.textContent='状态：'+t;e.className='status'+(on?' on':'');}
+var connected=false, msgsCleared=false, curTab='chat';
+function setStatus(t,on){
+  var e=document.getElementById('status');
+  e.textContent=t; e.className='status'+(on?' on':'');
+  document.getElementById('meStatusVal').textContent=on?'已连接':'未连接';
+  document.getElementById('convLast').textContent=on?'蓝牙已连接，可以聊天了':'点此连接蓝牙设备开始聊天';
+}
 function cb(type,data){
-  if(type==='connected'){connected=true;setStatus('蓝牙已连接',true);}
-  else if(type==='message'){addMsg(data,false);}
-  else if(type==='disconnected'){connected=false;setStatus('对方已断开');}
-  else if(type==='error'){setStatus('错误：'+data);}
+  if(type==='connected'){
+    connected=true; setStatus('🟢 蓝牙已连接',true);
+    document.getElementById('convDot').hidden=true;
+  } else if(type==='message'){
+    addMsg(data,false);
+    document.getElementById('convLast').textContent=data;
+    document.getElementById('convTime').textContent=new Date().toTimeString().slice(0,5);
+    if(curTab!=='conv'||document.getElementById('page-conv').hidden){document.getElementById('convDot').hidden=false;}
+  } else if(type==='disconnected'){
+    connected=false; setStatus('蓝牙连接已断开',false);
+  } else if(type==='error'){
+    setStatus('连接失败：'+data,false);
+  }
 }
 window.__btCb=cb;
 if(typeof BluetoothBridge!=='undefined'){
@@ -96,42 +172,72 @@ if(typeof BluetoothBridge!=='undefined'){
   BluetoothBridge.requestPerms();
   setTimeout(function(){
     var ok=BluetoothBridge.hasPerm();
-    setStatus(ok?(BluetoothBridge.isEnabled()?'蓝牙已就绪':'蓝牙未开启，点等待连接'):'请允许蓝牙/位置权限',ok&&BluetoothBridge.isEnabled());
+    setStatus(ok?(BluetoothBridge.isEnabled()?'🟢 蓝牙已就绪':'蓝牙未开启，点等待连接开启'):'请允许蓝牙/位置权限',ok&&BluetoothBridge.isEnabled());
     renderDevices();
   },500);
 }else{setStatus('请在 APK 内使用蓝牙功能');}
 function renderDevices(){
   if(typeof BluetoothBridge==='undefined')return;
   var list=BluetoothBridge.listPaired(), box=document.getElementById('devlist');
-  if(!list){box.innerHTML='<div style="color:#999;font-size:13px;padding:8px">无已配对设备，请先在系统蓝牙设置里配对对方手机</div>';return;}
+  if(!list){box.innerHTML='<div class="section-title" style="color:#bbb">暂无已配对设备</div>';return;}
   var html='';
-  list.split(';').forEach(function(it){var p=it.split('|');html+='<button data-addr="'+p[1]+'">🔗 '+(p[0]||p[1])+'</button>';});
+  list.split(';').forEach(function(it){var p=it.split('|');html+='<div class="dev-item" data-addr="'+p[1]+'"><div class="avatar bt" style="width:40px;height:40px;font-size:18px">📱</div><div class="dev-info"><div class="dev-name">'+(p[0]||'未知设备')+'</div><div class="dev-addr">'+p[1]+'</div></div><div class="dev-arrow">›</div></div>';});
   box.innerHTML=html;
-  box.querySelectorAll('button').forEach(function(b){b.onclick=function(){BluetoothBridge.connect(b.getAttribute('data-addr'));setStatus('正在连接…');};});
+  box.querySelectorAll('.dev-item').forEach(function(b){b.onclick=function(){
+    BluetoothBridge.connect(b.getAttribute('data-addr'));
+    setStatus('正在连接 '+(b.querySelector('.dev-name').textContent)+'…',false);
+  };});
 }
-function doListen(){if(typeof BluetoothBridge==='undefined')return;BluetoothBridge.enable();BluetoothBridge.listen();setStatus('等待对方连接中…');}
-document.getElementById('btnListen').onclick=doListen;
-document.getElementById('meListen').onclick=doListen;
-document.getElementById('btnScan').onclick=function(){if(typeof BluetoothBridge!=='undefined'){BluetoothBridge.enable();renderDevices();switchTab('contacts');}};
-document.getElementById('meScan').onclick=function(){if(typeof BluetoothBridge!=='undefined'){BluetoothBridge.enable();renderDevices();}};
-document.getElementById('meAbout').onclick=function(){alert('离线模式：无需网络，通过蓝牙与已配对的手机点对点聊天。两部手机都需安装轻聊 App。');};
+function doListen(){
+  if(typeof BluetoothBridge==='undefined')return;
+  BluetoothBridge.enable(); BluetoothBridge.listen();
+  setStatus('📡 等待对方连接中…',false);
+  document.getElementById('convLast').textContent='等待对方连接…';
+}
 function switchTab(t){
+  curTab=t;
   ['chat','contacts','me'].forEach(function(x){document.getElementById('page-'+x).hidden=(x!==t);});
+  document.getElementById('page-conv').hidden=true;
+  document.getElementById('chatEmpty').hidden=(t!=='chat');
   document.querySelectorAll('.tbitem').forEach(function(b){b.classList.toggle('on',b.dataset.t===t);});
+  document.getElementById('btnBack').hidden=true;
+  document.getElementById('topTitle').innerHTML='轻聊<span class="off-tag">离线</span>';
 }
 document.querySelectorAll('.tbitem').forEach(function(b){b.onclick=function(){switchTab(b.dataset.t);};});
+document.getElementById('convBt').onclick=function(){
+  document.getElementById('page-chat').hidden=true;
+  document.getElementById('page-conv').hidden=false;
+  document.getElementById('chatEmpty').hidden=true;
+  document.getElementById('btnBack').hidden=false;
+  document.getElementById('topTitle').textContent='蓝牙会话';
+  document.querySelectorAll('.tbitem').forEach(function(b){b.classList.remove('on');});
+  document.getElementById('convDot').hidden=true;
+};
+document.getElementById('btnBack').onclick=function(){switchTab('chat');};
+document.getElementById('btnMore').onclick=function(){
+  var a=confirm('等待对方连接蓝牙？');
+  if(a) doListen();
+};
+document.getElementById('meListen').onclick=doListen;
+document.getElementById('meScan').onclick=function(){if(typeof BluetoothBridge!=='undefined'){BluetoothBridge.enable();renderDevices();switchTab('contacts');}};
+document.getElementById('meStatus').onclick=function(){alert(connected?'🟢 当前已连接蓝牙设备':'🔴 当前未连接，去通讯录连接设备');};
+document.getElementById('meAbout').onclick=function(){alert('轻聊 · 离线模式\n\n无需网络，通过蓝牙与已配对手机点对点聊天。\n两部手机都需安装轻聊 App。');};
+document.getElementById('meProfile').onclick=function(){alert('轻聊用户\n离线模式 · 蓝牙聊天');};
 function addMsg(text,mine){
   var m=document.getElementById('msgs');
-  if(!msgsCleared){m.innerHTML='';msgsCleared=true;}
+  if(!msgsCleared){
+    m.innerHTML='<div class="time-sep">'+new Date().toTimeString().slice(0,5)+'</div>';
+    msgsCleared=true;
+  }
   var w=document.createElement('div');w.className='m'+(mine?' me':'');
+  var av=document.createElement('div');av.className='avatar '+(mine?'me':'bt');av.textContent=mine?'我':'他';
   var b=document.createElement('div');b.className='bub';b.textContent=text;
-  var t=document.createElement('div');t.className='ts';t.textContent=new Date().toTimeString().slice(0,5);
-  w.appendChild(b);w.appendChild(t);m.appendChild(w);m.scrollTop=m.scrollHeight;
+  w.appendChild(av);w.appendChild(b);m.appendChild(w);m.scrollTop=m.scrollHeight;
 }
 document.getElementById('send').onclick=function(){
   var i=document.getElementById('input'),t=i.value.trim();if(!t)return;
-  if(typeof BluetoothBridge!=='undefined'&&connected){BluetoothBridge.send(t);addMsg(t,true);}
-  else{alert('尚未连接，请先在通讯录连接蓝牙设备');return;}
+  if(typeof BluetoothBridge!=='undefined'&&connected){BluetoothBridge.send(t);addMsg(t,true);document.getElementById('convLast').textContent='我：'+t;}
+  else{alert('尚未连接，请先去通讯录连接蓝牙设备');return;}
   i.value='';
 };
 </script>
