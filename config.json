@@ -1,7 +1,7 @@
 {
-  "app_version": "1.5.0",
+  "app_version": "1.5.1",
   "app_name": "轻聊",
-  "update_note": "新增5个小程序：群投票/记账本/天气/小游戏/待办",
+  "update_note": "新增好友申请系统：扫码弹出对方主页、发申请、同意拒绝、关闭申请开关",
   "apk_url": "/qingliao.apk",
   "admin_usernames": [
     "admin",

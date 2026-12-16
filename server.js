@@ -63,6 +63,7 @@ CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conv, ts);
 try { db.exec('ALTER TABLE users ADD COLUMN balance INTEGER NOT NULL DEFAULT 0'); } catch {}
 try { db.exec('ALTER TABLE users ADD COLUMN pay_pass TEXT'); } catch {}
 try { db.exec('ALTER TABLE users ADD COLUMN status TEXT'); } catch {}
+try { db.exec('ALTER TABLE users ADD COLUMN allow_requests INTEGER NOT NULL DEFAULT 1'); } catch {}
 try { db.exec("ALTER TABLE files ADD COLUMN kind TEXT NOT NULL DEFAULT 'file'"); } catch {}
 try { db.exec('ALTER TABLE users ADD COLUMN activated INTEGER NOT NULL DEFAULT 0'); } catch {}
 try { db.exec('ALTER TABLE users ADD COLUMN lang TEXT'); } catch {}
@@ -93,6 +94,7 @@ CREATE TABLE IF NOT EXISTS vote_records(vote_id TEXT NOT NULL, user INTEGER NOT 
 CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY AUTOINCREMENT, user INTEGER NOT NULL, kind TEXT NOT NULL, amount INTEGER NOT NULL, category TEXT NOT NULL, note TEXT, created INTEGER NOT NULL);
 -- 小程序：待办
 CREATE TABLE IF NOT EXISTS todos(id TEXT PRIMARY KEY, user INTEGER NOT NULL, conv TEXT, title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, due INTEGER, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS friend_requests(id TEXT PRIMARY KEY, from_user INTEGER NOT NULL, to_user INTEGER NOT NULL, message TEXT, status TEXT NOT NULL DEFAULT 'pending', created INTEGER NOT NULL);
 `);
 
 // ---------- AI 配置（独立文件，不写死在代码里）----------
@@ -316,7 +318,7 @@ function send(res, code, data, type = 'application/json; charset=utf-8') {
   res.end(typeof data === 'string' ? data : JSON.stringify(data));
 }
 function userPub(u) {
-  return { id: u.id, username: u.username, nickname: u.nickname, avatar: u.avatar || null, balance: u.balance == null ? 0 : u.balance, isAdmin: (CFG.admin_usernames || []).includes(u.username), isAI: u.id === AI_ID || u.id === AI_HELPER_ID, isOfficial: u.id === AI_ID, isAIAssist: u.id === AI_HELPER_ID, status: u.status || null, activated: !!u.activated, lang: u.lang || null };
+  return { id: u.id, username: u.username, nickname: u.nickname, avatar: u.avatar || null, balance: u.balance == null ? 0 : u.balance, isAdmin: (CFG.admin_usernames || []).includes(u.username), isAI: u.id === AI_ID || u.id === AI_HELPER_ID, isOfficial: u.id === AI_ID, isAIAssist: u.id === AI_HELPER_ID, status: u.status || null, activated: !!u.activated, lang: u.lang || null, allowRequests: u.allow_requests !== 0 };
 }
 function dmConv(a, b) { return a < b ? `u:${a}:${b}` : `u:${b}:${a}`; }
 
@@ -1042,6 +1044,50 @@ const server = http.createServer(async (req, res) => {
       if (target.id === uid) return send(res, 400, { error: '不能加自己' });
       q.insFriend.run(Math.min(uid, target.id), Math.max(uid, target.id), now());
       return send(res, 200, { user: userPub(target) });
+    }
+
+    // 好友申请：发送 / 列表 / 处理 / 开关
+    if (p === '/api/friendreq/send' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      const target = q.userByName.get(String(b.username || '').trim());
+      if (!target) return send(res, 404, { error: '用户不存在' });
+      if (target.id === uid) return send(res, 400, { error: '不能加自己' });
+      if (target.id === AI_ID || target.id === AI_HELPER_ID) return send(res, 400, { error: '系统账号无需申请' });
+      if (target.allow_requests === 0) return send(res, 403, { error: '对方已关闭好友申请' });
+      const isFriend = db.prepare('SELECT 1 FROM friends WHERE (a=? AND b=?) OR (a=? AND b=?)').get(Math.min(uid, target.id), Math.max(uid, target.id), Math.min(uid, target.id), Math.max(uid, target.id));
+      if (isFriend) return send(res, 400, { error: '已经是好友了' });
+      const exist = db.prepare("SELECT id FROM friend_requests WHERE from_user=? AND to_user=? AND status='pending'").get(uid, target.id);
+      if (exist) return send(res, 400, { error: '已发送过申请，请等待对方处理' });
+      const id = 'fr' + crypto.randomBytes(6).toString('hex');
+      db.prepare('INSERT INTO friend_requests(id,from_user,to_user,message,created) VALUES(?,?,?,?,?)').run(id, uid, target.id, String(b.message || '').slice(0, 100), now());
+      sendTo(target.id, { t: 'friendreq', from: uid, fromName: me.nickname });
+      return send(res, 200, { ok: true, id });
+    }
+    if (p === '/api/friendreq/list' && m === 'GET') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const rows = db.prepare(`SELECT fr.*, u.nickname AS fromName, u.username AS fromUsername, u.avatar AS fromAvatar FROM friend_requests fr JOIN users u ON u.id=fr.from_user WHERE fr.to_user=? ORDER BY fr.created DESC LIMIT 50`).all(uid);
+      return send(res, 200, { requests: rows });
+    }
+    if (p === '/api/friendreq/handle' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      const reqRow = db.prepare('SELECT * FROM friend_requests WHERE id=? AND to_user=?').get(String(b.id || ''), uid);
+      if (!reqRow) return send(res, 404, { error: '申请不存在' });
+      const act = b.action === 'accept' ? 'accepted' : (b.action === 'reject' ? 'rejected' : null);
+      if (!act) return send(res, 400, { error: '操作无效' });
+      if (act === 'accepted') {
+        q.insFriend.run(Math.min(reqRow.from_user, uid), Math.max(reqRow.from_user, uid), now());
+      }
+      db.prepare('UPDATE friend_requests SET status=? WHERE id=?').run(act, reqRow.id);
+      sendTo(reqRow.from_user, { t: 'friendreq-result', ok: act === 'accepted', byName: me.nickname });
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/friendreq/settings' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      db.prepare('UPDATE users SET allow_requests=? WHERE id=?').run(b.allow ? 1 : 0, uid);
+      return send(res, 200, { ok: true, allow: !!b.allow });
     }
 
     if (p === '/api/friends/remove' && m === 'POST') {

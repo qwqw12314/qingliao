@@ -1,6 +1,6 @@
 // 轻聊 前端 — 单文件应用
 'use strict';
-const SERVER_VERSION = '1.5.0'; // 与 config.json app_version 同步；变更时更新此值触发老用户更新提示
+const SERVER_VERSION = '1.5.1'; // 与 config.json app_version 同步；变更时更新此值触发老用户更新提示
 const $ = s => document.querySelector(s);
 const S = {
   token: localStorage.getItem('ql_token') || null,
@@ -200,6 +200,16 @@ function handleWS(m) {
     qtoast(`💰 收到 ${m.fromName || '好友'} 转账 ${m.amount} 元，已到账`, 4000);
     return;
   }
+  if (m.t === 'friendreq') {
+    qtoast(`👤 ${m.fromName || '有人'} 想加你为好友`, 4000);
+    if (!$('#page-contacts').hidden) renderContacts();
+    return;
+  }
+  if (m.t === 'friendreq-result') {
+    qtoast(m.ok ? `✅ ${m.byName || '对方'} 同意了你的好友申请` : `❌ ${m.byName || '对方'} 拒绝了好友申请`, 4000);
+    if (m.ok) refreshMain();
+    return;
+  }
   if (m.t === 'relay') { onRelay(m.from, m.data); return; }
 }
 function onIncoming(msg) {
@@ -283,6 +293,11 @@ function renderChat() {
 }
 function renderContacts() {
   const box = $('#listContacts'); box.innerHTML = '';
+  // 新的朋友入口
+  const frRow = document.createElement('div'); frRow.className = 'row-item';
+  frRow.innerHTML = `<div class="avatar" style="background:#07c160">👤</div><div class="ri-mid"><div class="ri-name">新的朋友</div><div class="ri-last">查看好友申请</div></div><span class="me-arrow">›</span>`;
+  frRow.onclick = () => friendReqModal();
+  box.append(frRow);
   if (S.groups.length) {
     const gsec = document.createElement('div'); gsec.className = 'sec'; gsec.textContent = '群聊';
     box.append(gsec);
@@ -351,6 +366,7 @@ function renderMe() {
     { icon: '✍️', label: '发动态', fn: () => composeModal() },
     { icon: '✨', label: '界面外观（液态玻璃）', fn: () => askLiquidGlass(() => renderMe()) },
     { icon: '👤', label: '个人设置', fn: () => profileModal() },
+    { icon: '🔐', label: '好友申请设置', fn: () => friendReqSettingsModal() },
   ];
   if (isAdmin) {
     items.splice(0, 0, { icon: '👑', label: '管理员发钱', fn: () => profileModal() });
@@ -1911,24 +1927,80 @@ function payPassModal() {
   };
 }
 
+// 好友申请列表
+async function friendReqModal() {
+  const c = openModal('<h3>新的朋友</h3><div id="fr-list" style="max-height:50vh;overflow-y:auto">加载中…</div>');
+  const box = c.querySelector('#fr-list');
+  try {
+    const j = await get('/api/friendreq/list');
+    box.innerHTML = '';
+    if (!j.requests.length) { box.innerHTML = '<div class="sec">暂无好友申请</div>'; return; }
+    for (const r of j.requests) {
+      const row = document.createElement('div'); row.className = 'fr-item';
+      row.innerHTML = `<div class="avatar">${r.fromAvatar ? `<img src="${fileUrl(r.fromAvatar)}">` : escapeHtml((r.fromName || '?').slice(0, 1))}</div>
+        <div class="fr-mid"><div class="ri-name">${escapeHtml(r.fromName)}</div><div class="fr-msg">${escapeHtml(r.message || '请求添加你为好友')} · ${fmtTime(r.created)}</div></div>`;
+      if (r.status === 'pending') {
+        const btns = document.createElement('div'); btns.className = 'fr-btns';
+        const yes = document.createElement('button'); yes.className = 'fr-accept'; yes.textContent = '同意';
+        const no = document.createElement('button'); no.className = 'fr-reject'; no.textContent = '拒绝';
+        yes.onclick = async () => { try { await post('/api/friendreq/handle', { id: r.id, action: 'accept' }); closeModal(); refreshMain(); alert('已添加 ' + r.fromName + ' 为好友'); } catch (e) { alert(e.message); } };
+        no.onclick = async () => { try { await post('/api/friendreq/handle', { id: r.id, action: 'reject' }); friendReqModal(); } catch (e) { alert(e.message); } };
+        btns.append(yes, no); row.append(btns);
+      } else {
+        const st = document.createElement('span'); st.className = 'ri-last';
+        st.textContent = r.status === 'accepted' ? '已同意' : '已拒绝';
+        row.append(st);
+      }
+      box.append(row);
+    }
+  } catch (e) { box.innerHTML = '<div class="sec">加载失败：' + escapeHtml(e.message) + '</div>'; }
+}
+// 好友申请开关
+function friendReqSettingsModal() {
+  const cur = S.me && S.me.allowRequests !== false;
+  const c = openModal(`<h3>好友申请</h3>
+    <div class="sec" style="padding:2px 0">关闭后，别人无法向你发送好友申请</div>
+    <div style="display:flex;gap:10px;margin-top:12px">
+      <button class="ghost frs" data-v="1" style="flex:1;${cur ? 'border-color:var(--accent);color:var(--accent)' : ''}">✅ 允许</button>
+      <button class="ghost frs" data-v="0" style="flex:1;${!cur ? 'border-color:var(--accent);color:var(--accent)' : ''}">🚫 关闭</button>
+    </div>`);
+  c.querySelectorAll('.frs').forEach(b => b.onclick = async () => {
+    const allow = b.dataset.v === '1';
+    try {
+      await post('/api/friendreq/settings', { allow });
+      if (S.me) S.me.allowRequests = allow;
+      closeModal(); alert(allow ? '已开启好友申请' : '已关闭好友申请');
+    } catch (e) { alert(e.message); }
+  });
+}
+
 async function scanAddFriend(username) {
   let info;
   try { info = (await get('/api/user/byusername?username=' + encodeURIComponent(username))).user; }
   catch (e) { alert('找不到该用户：@' + username); return; }
   if (info.id === S.me.id) { alert('不能加自己'); return; }
   const isFriend = S.friends.some(f => f.id === info.id);
-  if (isFriend) { alert(info.nickname + ' 已经是你的好友了'); return; }
-  const c = openModal(`<h3>添加朋友</h3>
-    <div style="display:flex;align-items:center;gap:12px;padding:8px 0 16px">
-      <div class="avatar">${info.avatar ? `<img src="${fileUrl(info.avatar)}">` : escapeHtml(info.nickname.slice(0, 1))}</div>
-      <div><div class="ri-name">${escapeHtml(info.nickname)}</div><div class="ri-last">@${escapeHtml(info.username)}</div></div>
-    </div>`);
-  const [row, ok] = btnsRow('添加到通讯录', true);
-  c.append(row);
-  ok.onclick = async () => {
+  const c = openModal(`<div class="profile-page">
+    <div class="pp-cover"></div>
+    <div class="pp-head">
+      <div class="pp-avatar">${info.avatar ? `<img src="${fileUrl(info.avatar)}">` : escapeHtml((info.nickname || '?').slice(0, 1))}</div>
+      <div class="pp-name">${escapeHtml(info.nickname)}</div>
+      <div class="pp-id">轻聊号：${escapeHtml(info.username)}</div>
+      <div class="pp-tags">${info.isOfficial ? '<span class="off-tag">公众号</span>' : ''}${info.isAIAssist ? '<span class="ai-tag">AI</span>' : ''}${info.isAdmin ? '<span class="admin-tag">管理员</span>' : ''}</div>
+    </div>
+    <div class="pp-info">
+      <div class="pp-row"><span>地区</span><span>${escapeHtml(info.region || '未设置')}</span></div>
+      <div class="pp-row"><span>状态</span><span>${escapeHtml(info.status || (info.online ? '在线' : '暂无'))}</span></div>
+      <div class="pp-row"><span>好友申请</span><span>${info.allowRequests === false ? '已关闭' : '开放中'}</span></div>
+    </div>
+    ${isFriend ? '<button class="primary pp-add" disabled>已是好友</button>'
+      : (info.allowRequests === false ? '<button class="primary pp-add" disabled>对方已关闭好友申请</button>'
+      : '<input type="text" id="fr-msg" placeholder="打招呼（可选）" maxlength="50"><button class="primary pp-add" id="fr-send">发送好友申请</button>')}
+  </div>`);
+  if ($('#fr-send')) $('#fr-send').onclick = async () => {
     try {
-      await post('/api/friends/add', { username: info.username });
-      closeModal(); refreshMain(); alert('已添加 ' + info.nickname + ' 为好友');
+      await post('/api/friendreq/send', { username: info.username, message: $('#fr-msg').value.trim() });
+      closeModal(); alert('好友申请已发送，等待对方同意');
     } catch (e) { alert(e.message); }
   };
 }
