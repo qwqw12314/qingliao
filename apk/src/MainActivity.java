@@ -27,7 +27,9 @@ public class MainActivity extends Activity {
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
+    private ScreenBridge screenBridge;
     private static final int REQ_FILE = 100;
+    static final int REQ_SCREEN = 101;
 
     // 下载完成后自动弹出安装页面
     private final BroadcastReceiver downloadReceiver = new BroadcastReceiver() {
@@ -146,6 +148,8 @@ public class MainActivity extends Activity {
         // JS 桥：服务器地址切换 + 局域网 IP 读取
         webView.addJavascriptInterface(new NetworkBridge(this), "NetworkBridge");
         webView.addJavascriptInterface(new BluetoothBridge(this), "BluetoothBridge");
+        screenBridge = new ScreenBridge(this);
+        webView.addJavascriptInterface(screenBridge, "ScreenBridge");
 
         registerReceiver(downloadReceiver, new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE));
 
@@ -206,6 +210,8 @@ public class MainActivity extends Activity {
                 filePathCallback.onReceiveValue(results);
                 filePathCallback = null;
             }
+        } else if (requestCode == REQ_SCREEN) {
+            if (screenBridge != null) screenBridge.onResult(resultCode, data);
         } else {
             super.onActivityResult(requestCode, resultCode, data);
         }

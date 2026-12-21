@@ -1,5 +1,5 @@
 // 轻聊 service worker — 缓存静态壳，接口和文件走网络
-const CACHE = 'qingliao-v162';
+const CACHE = 'qingliao-v163';
 const SHELL = ['/', '/index.html', '/style.css', '/app.js', '/manifest.webmanifest', '/icon192.png', '/icon512.png', '/qrcode.min.js', '/jsQR.js'];
 
 self.addEventListener('install', e => {

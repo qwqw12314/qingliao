@@ -1,6 +1,6 @@
 // 轻聊 前端 — 单文件应用
 'use strict';
-const SERVER_VERSION = '1.6.2'; // 与 config.json app_version 同步；变更时更新此值触发老用户更新提示
+const SERVER_VERSION = '1.6.3'; // 与 config.json app_version 同步；变更时更新此值触发老用户更新提示
 const $ = s => document.querySelector(s);
 const S = {
   token: localStorage.getItem('ql_token') || null,
@@ -16,6 +16,7 @@ const S = {
   ws: null,
   payEnabled: null,       // 是否设置支付密码
   call: null,
+  nativeScreen: false,    // APK 原生屏幕共享进行中
 };
 const dmKey = (a, b) => a < b ? `u:${a}:${b}` : `u:${b}:${a}`;
 const fileUrl = id => `/files/${id}?token=${encodeURIComponent(S.token)}`;
@@ -2417,6 +2418,12 @@ async function onRelay(from, d) {
     else if (c.media !== 'video') $('#vRemote').classList.add('hidden');
     return;
   }
+  if (d.kind === 'screen-frame') { // APK 原生屏幕共享的图片帧
+    if (d.on === true) { $('#vScreenImg').hidden = false; $('#vScreenImg').src = ''; }
+    else if (d.on === false) { $('#vScreenImg').hidden = true; $('#vScreenImg').src = ''; }
+    else if (d.data) { $('#vScreenImg').hidden = false; $('#vScreenImg').src = 'data:image/jpeg;base64,' + d.data; }
+    return;
+  }
   if (d.kind === 'sdp' && c.role === 'callee') {
     if (!c.accepted) { c.pendingOffer = d.sdp; return; } // 未接听前先存着
     await processCalleeSdp(d.sdp);
@@ -2472,6 +2479,11 @@ async function processCalleeSdp(sdp) {
 }
 function hangup(signal = true) {
   const c = S.call; if (!c) return;
+  if (S.nativeScreen) {
+    S.nativeScreen = false;
+    try { window.ScreenBridge?.stopScreenShare(); } catch (e) {}
+    if (c.peer) relay(c.peer, { kind: 'screen-frame', on: false });
+  }
   if (signal && c.peer) relay(c.peer, { kind: 'hangup' });
   c.local?.getTracks().forEach(t => t.stop());
   c.screen?.getTracks().forEach(t => t.stop());
@@ -2481,6 +2493,7 @@ function hangup(signal = true) {
   $('#s-call').hidden = true;
   $('#vRemote').srcObject = null; $('#vLocal').srcObject = null; $('#vScreen').srcObject = null;
   $('#vScreen').hidden = true;
+  $('#vScreenImg').hidden = true; $('#vScreenImg').src = '';
   S.call = null;
 }
 $('#inAccept').onclick = async () => {
@@ -2624,6 +2637,12 @@ function roomRelay(to, data) {
 async function onRoomSignal(from, data) {
   if (!roomCall) return;
   try {
+    if (data.kind === 'screen-frame') { // APK 原生屏幕共享的图片帧
+      if (data.on === true) { $('#vScreenImg').hidden = false; $('#vScreenImg').src = ''; }
+      else if (data.on === false) { $('#vScreenImg').hidden = true; $('#vScreenImg').src = ''; }
+      else if (data.data) { $('#vScreenImg').hidden = false; $('#vScreenImg').src = 'data:image/jpeg;base64,' + data.data; }
+      return;
+    }
     if (data.kind === 'ice') {
       const pc = await makeRoomPeer(from, false);
       if (pc && pc.remoteDescription) await pc.addIceCandidate(data.cand).catch(() => {});
@@ -2647,6 +2666,11 @@ async function onRoomSignal(from, data) {
 }
 function endRoomCall() {
   if (!roomCall) return;
+  if (S.nativeScreen) {
+    S.nativeScreen = false;
+    try { window.ScreenBridge?.stopScreenShare(); } catch (e) {}
+    for (const uid of roomCall.pcs.keys()) roomRelay(uid, { kind: 'screen-frame', on: false });
+  }
   if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ t: 'room-leave' }));
   roomCall.local?.getTracks().forEach(t => t.stop());
   roomCall.screen?.getTracks().forEach(t => t.stop());
@@ -2654,6 +2678,7 @@ function endRoomCall() {
   roomCall = null;
   $('#roomGrid').innerHTML = ''; $('#roomGrid').hidden = true;
   $('#s-call').hidden = true; $('#vScreen').hidden = true;
+  $('#vScreenImg').hidden = true; $('#vScreenImg').src = '';
   syncMuteBtn();
 }
 // 屏幕共享（群通话）：withAudio 表示是否同时共享系统音频
@@ -2760,23 +2785,64 @@ function askScreenShare(cb) {
   $('#ss-audio').onclick = () => { closeModal(); cb(true); };
 }
 
+// 原生屏幕共享（APK 内 MediaProjection，仅画面）帧/状态转发
+function nativeScreenSend(data) {
+  if (roomCall) for (const uid of roomCall.pcs.keys()) roomRelay(uid, data);
+  else if (S.call) relay(S.call.peer, data);
+}
+function startNativeScreen() {
+  S.nativeScreen = true;
+  window.__qlScreenFrame = b64 => { if (S.nativeScreen) nativeScreenSend({ kind: 'screen-frame', data: b64 }); };
+  window.__qlScreenState = st => {
+    if (st === 'started') {
+      $('#btnShare').textContent = '🛑';
+      setCallStatus('正在共享屏幕');
+      nativeScreenSend({ kind: 'screen-frame', on: true });
+    } else if (st === 'stopped') {
+      S.nativeScreen = false;
+      $('#btnShare').textContent = '🖥️';
+      setCallStatus('通话中');
+    }
+  };
+  window.__qlScreenError = err => {
+    S.nativeScreen = false;
+    $('#btnShare').textContent = '🖥️';
+    setCallStatus('通话中');
+    if (err !== 'denied') alert('屏幕共享失败：' + err);
+  };
+  try { window.ScreenBridge.startScreenShare(); }
+  catch (e) { S.nativeScreen = false; alert('屏幕共享不可用'); }
+}
+function stopNativeScreen() {
+  if (!S.nativeScreen) return;
+  S.nativeScreen = false;
+  try { window.ScreenBridge.stopScreenShare(); } catch (e) {}
+  nativeScreenSend({ kind: 'screen-frame', on: false });
+  $('#btnShare').textContent = '🖥️';
+  setCallStatus('通话中');
+  $('#vScreenImg').hidden = true; $('#vScreenImg').src = '';
+}
+
 $('#btnShare').onclick = () => {
   if (!roomCall && !S.call) { alert('请先开始通话'); return; }
-  // 手机 App 内的 WebView 不支持屏幕捕获，只有浏览器可以
-  if (!navigator.mediaDevices?.getDisplayMedia) {
-    alert('当前环境不支持屏幕共享\n\n手机 App 内核（WebView）没有屏幕捕获能力，请用手机浏览器（如 Chrome）打开轻聊后重试');
-    return;
-  }
   // 已在共享中，再点一次 = 停止
-  if (roomCall?.screen || S.call?.screen) {
-    if (roomCall) shareScreenRoom(false);
+  if (roomCall?.screen || S.call?.screen || S.nativeScreen) {
+    if (S.nativeScreen) stopNativeScreen();
+    else if (roomCall) shareScreenRoom(false);
     else startScreen1v1(false);
     return;
   }
-  askScreenShare(withAudio => {
-    if (roomCall) shareScreenRoom(withAudio);
-    else if (S.call) startScreen1v1(withAudio);
-  });
+  // APK 原生屏幕共享（MediaProjection，仅画面）
+  if (window.ScreenBridge) { startNativeScreen(); return; }
+  // 浏览器 WebRTC 屏幕共享
+  if (navigator.mediaDevices?.getDisplayMedia) {
+    askScreenShare(withAudio => {
+      if (roomCall) shareScreenRoom(withAudio);
+      else if (S.call) startScreen1v1(withAudio);
+    });
+    return;
+  }
+  alert('当前环境不支持屏幕共享\n\n请用手机浏览器（如 Chrome）打开轻聊后重试');
 };
 
 // ---------- PWA ----------

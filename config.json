@@ -1,7 +1,7 @@
 {
-  "app_version": "1.6.2",
+  "app_version": "1.6.3",
   "app_name": "轻聊",
-  "update_note": "新增群会议（默认静音、摄像头手动开）、屏幕共享可选系统音频、1v1通话屏幕共享",
+  "update_note": "App 内屏幕共享（原生 MediaProjection 抓屏，图片帧流，仅画面）",
   "apk_url": "/qingliao.apk",
   "admin_usernames": [
     "admin",
