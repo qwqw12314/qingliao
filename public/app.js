@@ -1,6 +1,6 @@
 // 轻聊 前端 — 单文件应用
 'use strict';
-const SERVER_VERSION = '1.6.0'; // 与 config.json app_version 同步；变更时更新此值触发老用户更新提示
+const SERVER_VERSION = '1.6.2'; // 与 config.json app_version 同步；变更时更新此值触发老用户更新提示
 const $ = s => document.querySelector(s);
 const S = {
   token: localStorage.getItem('ql_token') || null,
@@ -658,9 +658,10 @@ function renderChatHead() {
   } else if (S.conv.kind === 'group') {
     const bc = document.createElement('button'); bc.textContent = '📞'; bc.title = '群语音通话'; bc.onclick = () => startRoomCall(S.conv.id, S.conv.title, false);
     const bv = document.createElement('button'); bv.textContent = '📹'; bv.title = '群视频通话'; bv.onclick = () => startRoomCall(S.conv.id, S.conv.title, true);
+    const bm = document.createElement('button'); bm.textContent = '🗣️'; bm.title = '群会议（默认静音，摄像头手动开）'; bm.onclick = () => startRoomCall(S.conv.id, S.conv.title, false, true);
     const br = document.createElement('button'); br.textContent = '🧧'; br.title = '发红包'; br.onclick = () => redpacketModal();
     const b = document.createElement('button'); b.textContent = '👥'; b.title = '群管理'; b.onclick = () => groupModal();
-    acts.append(bc, bv, br, b);
+    acts.append(bc, bv, bm, br, b);
   }
 }
 // 公众号底部菜单
@@ -2347,11 +2348,25 @@ function getMedia(video) {
 function attachLocal() { $('#vLocal').srcObject = S.call.local; }
 function attachRemote() { if (S.call?.remote) $('#vRemote').srcObject = S.call.remote; }
 function setCallStatus(t) { $('#callStatus').textContent = t; }
+// 合并对端新增的媒体轨（屏幕共享时语音通话会新增视频轨），保留已有音频轨
+function mergeRemoteTrack(e) {
+  const st = e.streams[0];
+  const cur = S.call?.remote;
+  if (!cur) S.call.remote = st;
+  else if (st && st !== cur) {
+    for (const t of st.getTracks()) {
+      if (!cur.getTracks().some(x => x.id === t.id)) cur.addTrack(t);
+    }
+  }
+  attachRemote(); setCallStatus('通话中');
+}
 function showCallUI(media) {
   $('#callName').textContent = S.call.peerName;
   $('#vRemote').classList.toggle('hidden', media !== 'video');
   $('#vLocal').classList.toggle('hidden', media !== 'video');
+  $('#vScreen').hidden = true;
   $('#btnCam').style.display = media === 'video' ? '' : 'none';
+  $('#btnShare').textContent = '🖥️';
   $('#btnMute').classList.remove('on'); $('#btnCam').classList.remove('on');
   $('#s-call').hidden = false;
 }
@@ -2364,7 +2379,7 @@ async function startCall(peer, media) {
     const pc = S.call.pc = new RTCPeerConnection(ICE);
     S.call.local.getTracks().forEach(t => pc.addTrack(t, S.call.local));
     pc.onicecandidate = e => { if (e.candidate) relay(S.call.peer, { kind: 'ice', cand: e.candidate }); };
-    pc.ontrack = e => { S.call.remote = e.streams[0]; attachRemote(); setCallStatus('通话中'); };
+    pc.ontrack = mergeRemoteTrack;
     pc.onconnectionstatechange = () => { if (['failed', 'closed'].includes(pc.connectionState)) hangup(); };
     showCallUI(media);
     setCallStatus('呼叫中…');
@@ -2397,13 +2412,25 @@ async function onRelay(from, d) {
     setTimeout(() => hangup(false), 900); return;
   }
   if (d.kind === 'hangup') { setCallStatus('通话结束'); setTimeout(() => hangup(false), 600); return; }
+  if (d.kind === 'screen') {
+    if (d.on) $('#vRemote').classList.remove('hidden');
+    else if (c.media !== 'video') $('#vRemote').classList.add('hidden');
+    return;
+  }
   if (d.kind === 'sdp' && c.role === 'callee') {
     if (!c.accepted) { c.pendingOffer = d.sdp; return; } // 未接听前先存着
     await processCalleeSdp(d.sdp);
     return;
   }
   if (d.kind === 'sdp' && c.role === 'caller') {
-    try { await c.pc.setRemoteDescription(d.sdp); flushIce(c.pc); } catch (e) { console.error(e); }
+    try {
+      await c.pc.setRemoteDescription(d.sdp); flushIce(c.pc);
+      if (d.sdp.type === 'offer') { // 对方发起的重新协商（如屏幕共享），需要回 answer
+        const ans = await c.pc.createAnswer();
+        await c.pc.setLocalDescription(ans);
+        relay(c.peer, { kind: 'sdp', sdp: ans });
+      }
+    } catch (e) { console.error(e); }
     return;
   }
   if (d.kind === 'ice') {
@@ -2427,7 +2454,7 @@ async function processCalleeSdp(sdp) {
       c.pc = new RTCPeerConnection(ICE);
       c.local.getTracks().forEach(t => c.pc.addTrack(t, c.local));
       c.pc.onicecandidate = e => { if (e.candidate) relay(c.peer, { kind: 'ice', cand: e.candidate }); };
-      c.pc.ontrack = e => { c.remote = e.streams[0]; attachRemote(); setCallStatus('通话中'); };
+      c.pc.ontrack = mergeRemoteTrack;
       c.pc.onconnectionstatechange = () => { if (['failed', 'closed'].includes(c.pc.connectionState)) hangup(); };
       c.pc.__iceq = (c.iceq || []).concat(c.pc.__iceq || []);
       c.iceq = [];
@@ -2447,11 +2474,13 @@ function hangup(signal = true) {
   const c = S.call; if (!c) return;
   if (signal && c.peer) relay(c.peer, { kind: 'hangup' });
   c.local?.getTracks().forEach(t => t.stop());
+  c.screen?.getTracks().forEach(t => t.stop());
   try { c.pc?.close(); } catch {}
   clearTimeout(incomingTimer);
   $('#incoming').hidden = true;
   $('#s-call').hidden = true;
-  $('#vRemote').srcObject = null; $('#vLocal').srcObject = null;
+  $('#vRemote').srcObject = null; $('#vLocal').srcObject = null; $('#vScreen').srcObject = null;
+  $('#vScreen').hidden = true;
   S.call = null;
 }
 $('#inAccept').onclick = async () => {
@@ -2466,35 +2495,81 @@ $('#inReject').onclick = () => {
   clearTimeout(incomingTimer); $('#incoming').hidden = true; S.call = null;
 };
 $('#btnHangup').onclick = () => { if (roomCall) endRoomCall(); else hangup(true); };
+// 统一刷新静音按钮与本地静音角标
+function syncMuteBtn() {
+  const t = (roomCall?.local || S.call?.local)?.getAudioTracks()[0];
+  const muted = t ? !t.enabled : false;
+  const b = $('#btnMute');
+  b.classList.toggle('on', muted);
+  b.textContent = muted ? '🔇' : '🎤';
+}
+function markLocalMute(muted) {
+  const tile = $('#roomGrid').querySelector(`[data-uid="${S.me.id}"]`);
+  if (tile) tile.querySelector('.rt-mute').hidden = !muted;
+}
 $('#btnMute').onclick = e => {
-  const t = S.call?.local?.getAudioTracks()[0]; if (!t) return;
-  t.enabled = !t.enabled; e.currentTarget.classList.toggle('on', !t.enabled);
-  e.currentTarget.textContent = t.enabled ? '🎤' : '🔇';
+  const t = (roomCall?.local || S.call?.local)?.getAudioTracks()[0]; if (!t) return;
+  t.enabled = !t.enabled;
+  syncMuteBtn();
+  if (roomCall) markLocalMute(!t.enabled);
 };
 $('#btnCam').onclick = e => {
+  if (roomCall) { toggleRoomCam(e.currentTarget); return; }
   const t = S.call?.local?.getVideoTracks()[0]; if (!t) return;
   t.enabled = !t.enabled; e.currentTarget.classList.toggle('on', !t.enabled);
   e.currentTarget.textContent = t.enabled ? '📷' : '📷';
 };
+// 群通话里手动开关摄像头：首次点击才请求摄像头，再点切换画面
+async function toggleRoomCam(btn) {
+  if (!roomCall) return;
+  const existing = roomCall.local?.getVideoTracks()[0];
+  if (existing) { // 已有摄像头轨，只切换画面开关
+    existing.enabled = !existing.enabled;
+    btn.classList.toggle('on', !existing.enabled);
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 } } });
+    const vtrack = stream.getVideoTracks()[0];
+    roomCall.local.addTrack(vtrack);
+    // 刷新本地预览
+    const tile = $('#roomGrid').querySelector(`[data-uid="${S.me.id}"]`);
+    if (tile) tile.querySelector('video').srcObject = roomCall.local;
+    // 把摄像头轨加到每个成员并重新协商
+    for (const [uid, pc] of roomCall.pcs) {
+      pc.addTrack(vtrack, roomCall.local);
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        roomRelay(uid, { kind: 'sdp', sdp: offer });
+      } catch (err) { console.error(err); }
+    }
+    btn.classList.remove('on');
+  } catch (err) {
+    if (err.name !== 'NotAllowedError') alert('无法开启摄像头：' + err.message);
+  }
+}
 
 // ===== 多人通话（房间模式 mesh）=====
 let roomCall = null; // { id, peers: Map<uid, pc>, streams: Map<uid, stream>, local, screen }
-async function startRoomCall(groupId, title, video) {
+async function startRoomCall(groupId, title, video, muted = false) {
   if (roomCall || S.call) { alert('已有通话进行中'); return; }
   try {
     const local = await navigator.mediaDevices.getUserMedia({ audio: true, video: video ? { width: { ideal: 1280 } } : false });
-    roomCall = { id: groupId, title: title || '群聊通话', peers: new Map(), streams: new Map(), pcs: new Map(), local, screen: null, video, negotiated: new Set() };
+    if (muted) { const at = local.getAudioTracks()[0]; if (at) at.enabled = false; }
+    roomCall = { id: groupId, title: title || '群聊通话', peers: new Map(), streams: new Map(), pcs: new Map(), local, screen: null, video, negotiated: new Set(), muted };
     show('s-call');
     $('#vRemote').hidden = true; $('#vLocal').hidden = true; $('#vScreen').hidden = true;
     $('#roomGrid').hidden = false; $('#roomGrid').innerHTML = '';
     $('#callName').textContent = roomCall.title;
     $('#callStatus').textContent = '正在加入通话…';
-    $('#btnCam').style.display = video ? '' : 'none';
+    $('#btnCam').style.display = ''; // 群通话始终显示，可手动开关摄像头
+    syncMuteBtn();
     // 本地缩略图
     addRoomTile(S.me.id, S.me.nickname || '我', local, true);
     // 加入房间
     if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ t: 'room-join', room: groupId }));
-    setCallStatus('通话中 · 等待其他人加入');
+    setCallStatus(muted ? '已静音 · 通话中 · 等待其他人加入' : '通话中 · 等待其他人加入');
   } catch (e) { alert('无法开启通话：' + e.message); roomCall = null; }
 }
 function addRoomTile(uid, name, stream, isLocal) {
@@ -2502,16 +2577,32 @@ function addRoomTile(uid, name, stream, isLocal) {
   let tile = grid.querySelector(`[data-uid="${uid}"]`);
   if (!tile) {
     tile = document.createElement('div'); tile.className = 'room-tile'; tile.dataset.uid = uid;
-    tile.innerHTML = `<video autoplay playsinline></video><div class="rt-name">${escapeHtml(name || '成员')}</div>`;
+    tile.innerHTML = `<video autoplay playsinline></video><div class="rt-name">${escapeHtml(name || '成员')}</div><div class="rt-mute" hidden>🔇</div>`;
+    if (isLocal) tile.querySelector('video').muted = true; // 本地预览静音防回音
     grid.append(tile);
   }
   tile.querySelector('video').srcObject = stream;
+  if (isLocal) markLocalMute(!!(roomCall?.muted));
 }
 async function makeRoomPeer(uid, initiator) {
   if (!roomCall || roomCall.pcs.has(uid)) return roomCall ? roomCall.pcs.get(uid) : null;
   const pc = new RTCPeerConnection(ICE);
   roomCall.pcs.set(uid, pc);
   roomCall.local.getTracks().forEach(t => pc.addTrack(t, roomCall.local));
+  // 屏幕共享进行中：新加入的成员也直接看到屏幕 + 系统音频
+  if (roomCall.screen) {
+    const st = roomCall.screen.getVideoTracks()[0];
+    const sat = roomCall.screen.getAudioTracks()[0];
+    if (st) {
+      const vs = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+      if (vs) await vs.replaceTrack(st);
+      else pc.addTrack(st, roomCall.screen);
+    }
+    if (sat) {
+      const as = pc.getSenders().find(s => s.track && s.track.kind === 'audio');
+      if (as) await as.replaceTrack(sat);
+    }
+  }
   pc.onicecandidate = e => { if (e.candidate) roomRelay(uid, { kind: 'ice', cand: e.candidate }); };
   pc.ontrack = e => {
     const stream = e.streams[0];
@@ -2563,36 +2654,129 @@ function endRoomCall() {
   roomCall = null;
   $('#roomGrid').innerHTML = ''; $('#roomGrid').hidden = true;
   $('#s-call').hidden = true; $('#vScreen').hidden = true;
+  syncMuteBtn();
 }
-// 屏幕共享
-$('#btnShare').onclick = async () => {
-  if (!roomCall) { alert('请先开始群通话'); return; }
+// 屏幕共享（群通话）：withAudio 表示是否同时共享系统音频
+async function shareScreenRoom(withAudio = false) {
+  if (!roomCall) return;
   if (roomCall.screen) { // 停止共享
     roomCall.screen.getTracks().forEach(t => t.stop());
     roomCall.screen = null; $('#vScreen').hidden = true;
-    for (const [uid, pc] of roomCall.pcs) {
-      const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video' && s.track !== roomCall.local.getVideoTracks()[0]);
-      if (sender) { await pc.removeTrack(sender); }
+    const mic = roomCall.local?.getAudioTracks()[0];
+    const cam = roomCall.local?.getVideoTracks()[0];
+    for (const pc of roomCall.pcs.values()) {
+      const vs = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+      if (vs) {
+        if (cam) await vs.replaceTrack(cam).catch(() => {}); // 恢复摄像头
+        else pc.removeTrack(vs); // 语音通话，移除屏幕视频轨
+      }
+      if (mic) { const as = pc.getSenders().find(s => s.track && s.track.kind === 'audio'); if (as) await as.replaceTrack(mic).catch(() => {}); }
     }
     alert('已停止屏幕共享'); return;
   }
   try {
-    const screen = await navigator.mediaDevices.getDisplayMedia({ video: true });
+    const screen = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: withAudio });
     roomCall.screen = screen;
     $('#vScreen').srcObject = screen; $('#vScreen').hidden = false;
     const track = screen.getVideoTracks()[0];
+    const atrack = screen.getAudioTracks()[0];
     screen.getTracks().forEach(t => t.onended = () => { if (roomCall) { $('#vScreen').hidden = true; roomCall.screen = null; } });
     // 用 RTCPeerConnection 的 replaceTrack 把视频轨换成屏幕
     for (const pc of roomCall.pcs.values()) {
       const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
       if (sender) await sender.replaceTrack(track);
       else pc.addTrack(track, screen);
+      if (atrack) { const as = pc.getSenders().find(s => s.track && s.track.kind === 'audio'); if (as) await as.replaceTrack(atrack); }
     }
-    if (!roomCall.pcs.size) { // 还没人，先存着，加入房间时带上
-      roomCall.local.addTrack(track);
-    }
-    alert('开始共享屏幕');
+    alert('开始共享屏幕' + (withAudio ? '（含系统音频）' : ''));
   } catch (e) { console.error(e); }
+}
+
+// 屏幕共享（1v1 通话）：视频通话替换摄像头轨，语音通话新增视频轨并重新协商
+async function startScreen1v1(withAudio = false) {
+  const c = S.call; if (!c || !c.pc) return;
+  if (c.screen) { await endScreen1v1(false); return; }
+  try {
+    const screen = await navigator.mediaDevices.getDisplayMedia({ video: { width: { ideal: 1280 } }, audio: withAudio });
+    c.screen = screen;
+    $('#vScreen').srcObject = screen; $('#vScreen').hidden = false;
+    const track = screen.getVideoTracks()[0];
+    const atrack = screen.getAudioTracks()[0];
+    track.onended = () => { if (S.call === c && c.screen) endScreen1v1(true); };
+    const sender = c.pc.getSenders().find(s => s.track && s.track.kind === 'video');
+    if (sender) {
+      c.__camTrack = sender.track; // 记住摄像头轨，停止时换回
+      await sender.replaceTrack(track);
+    } else {
+      c.pc.addTrack(track, screen);
+      await renegotiate1v1();
+    }
+    if (atrack) { const as = c.pc.getSenders().find(s => s.track && s.track.kind === 'audio'); if (as) await as.replaceTrack(atrack); }
+    relay(c.peer, { kind: 'screen', on: true });
+    $('#btnShare').textContent = '🛑';
+    setCallStatus('正在共享屏幕' + (withAudio ? ' · 含系统音频' : ''));
+  } catch (e) {
+    if (e.name !== 'NotAllowedError') alert('无法共享屏幕：' + e.message);
+    console.error(e);
+  }
+}
+
+async function endScreen1v1(naturalEnd) {
+  const c = S.call; if (!c || !c.screen) return;
+  const hadCam = !!c.__camTrack;
+  if (!naturalEnd) c.screen.getTracks().forEach(t => t.stop());
+  c.screen = null; $('#vScreen').hidden = true;
+  const mic = c.local?.getAudioTracks()[0];
+  if (mic) { const as = c.pc.getSenders().find(s => s.track && s.track.kind === 'audio'); if (as) await as.replaceTrack(mic).catch(() => {}); }
+  if (hadCam) {
+    const sender = c.pc.getSenders().find(s => s.track && s.track.kind === 'video');
+    if (sender && c.__camTrack) await sender.replaceTrack(c.__camTrack).catch(() => {});
+    c.__camTrack = null;
+  } else {
+    const sender = c.pc.getSenders().find(s => s.track && s.track.kind === 'video');
+    if (sender) { c.pc.removeTrack(sender); await renegotiate1v1().catch(() => {}); }
+  }
+  relay(c.peer, { kind: 'screen', on: false });
+  $('#btnShare').textContent = '🖥️';
+  setCallStatus('通话中');
+}
+
+async function renegotiate1v1() {
+  const c = S.call; if (!c || !c.pc) return;
+  const offer = await c.pc.createOffer();
+  await c.pc.setLocalDescription(offer);
+  relay(c.peer, { kind: 'sdp', sdp: offer });
+}
+
+// 选择是否共享系统音频（自定义弹窗，APK 里 confirm 不可用）
+function askScreenShare(cb) {
+  const c = openModal(`<h3>🖥️ 共享屏幕</h3>
+    <div class="sec" style="margin-bottom:12px">是否同时共享系统音频？<br>（播放视频 / 音乐时，对方能听到声音）</div>
+    <div style="display:flex;gap:10px">
+      <button id="ss-only" class="ghost" style="flex:1">仅画面</button>
+      <button id="ss-audio" class="primary" style="flex:1">画面 + 系统声音</button>
+    </div>`);
+  $('#ss-only').onclick = () => { closeModal(); cb(false); };
+  $('#ss-audio').onclick = () => { closeModal(); cb(true); };
+}
+
+$('#btnShare').onclick = () => {
+  if (!roomCall && !S.call) { alert('请先开始通话'); return; }
+  // 手机 App 内的 WebView 不支持屏幕捕获，只有浏览器可以
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    alert('当前环境不支持屏幕共享\n\n手机 App 内核（WebView）没有屏幕捕获能力，请用手机浏览器（如 Chrome）打开轻聊后重试');
+    return;
+  }
+  // 已在共享中，再点一次 = 停止
+  if (roomCall?.screen || S.call?.screen) {
+    if (roomCall) shareScreenRoom(false);
+    else startScreen1v1(false);
+    return;
+  }
+  askScreenShare(withAudio => {
+    if (roomCall) shareScreenRoom(withAudio);
+    else if (S.call) startScreen1v1(withAudio);
+  });
 };
 
 // ---------- PWA ----------

@@ -1,7 +1,7 @@
 {
-  "app_version": "1.6.1",
+  "app_version": "1.6.2",
   "app_name": "轻聊",
-  "update_note": "离线蓝牙聊天页改成微信风格：会话列表、聊天气泡、底部导航、我的页面",
+  "update_note": "新增群会议（默认静音、摄像头手动开）、屏幕共享可选系统音频、1v1通话屏幕共享",
   "apk_url": "/qingliao.apk",
   "admin_usernames": [
     "admin",
