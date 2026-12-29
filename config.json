@@ -1,7 +1,7 @@
 {
-  "app_version": "1.6.3",
+  "app_version": "1.7.0",
   "app_name": "轻聊",
-  "update_note": "App 内屏幕共享（原生 MediaProjection 抓屏，图片帧流，仅画面）",
+  "update_note": "新增消息撤回（2分钟内）、@群成员提醒",
   "apk_url": "/qingliao.apk",
   "admin_usernames": [
     "admin",

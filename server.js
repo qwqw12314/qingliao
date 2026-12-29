@@ -67,6 +67,7 @@ try { db.exec('ALTER TABLE users ADD COLUMN allow_requests INTEGER NOT NULL DEFA
 try { db.exec("ALTER TABLE files ADD COLUMN kind TEXT NOT NULL DEFAULT 'file'"); } catch {}
 try { db.exec('ALTER TABLE users ADD COLUMN activated INTEGER NOT NULL DEFAULT 0'); } catch {}
 try { db.exec('ALTER TABLE users ADD COLUMN lang TEXT'); } catch {}
+try { db.exec('ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0'); } catch {}
 const STATUS_PRESETS = ['在忙', '摸鱼中', '开心', '勿扰', '休息中', '学习中', '游戏中', '心情不好'];
 // 转账 & 红包
 db.exec(`
@@ -1256,6 +1257,20 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { msg });
     }
 
+    if (p === '/api/messages/recall' && m === 'POST') {
+      if (!me) return send(res, 401, { error: 'unauthorized' });
+      const b = JSON.parse(await readRaw(req, 10000).then(String));
+      const mid = Number(b.id);
+      const row = q.msgById.get(mid);
+      if (!row) return send(res, 404, { error: '消息不存在' });
+      if (row.sender !== uid) return send(res, 403, { error: '只能撤回自己的消息' });
+      if (row.deleted) return send(res, 400, { error: '消息已撤回' });
+      if (now() - row.ts > 120000) return send(res, 400, { error: '超过2分钟，无法撤回' });
+      db.prepare('UPDATE messages SET deleted=1 WHERE id=?').run(mid);
+      broadcastRecall(row.conv, mid);
+      return send(res, 200, { ok: true });
+    }
+
     if (p.startsWith('/api/messages/') && m === 'GET') {
       if (!me) return send(res, 401, { error: 'unauthorized' });
       const conv = decodeURIComponent(p.slice('/api/messages/'.length));
@@ -1292,7 +1307,7 @@ function msgView(row) {
   const f = row.file ? q.fileById.get(row.file) : null;
   return {
     id: row.id, conv: row.conv, sender: row.sender, senderName: row.senderName || '未知',
-    type: row.type, text: row.text || '', ts: row.ts,
+    type: row.type, text: row.text || '', ts: row.ts, deleted: !!row.deleted,
     file: f ? { id: f.id, name: f.name, mime: f.mime, size: f.size } : null,
   };
 }
@@ -1338,6 +1353,16 @@ function broadcastMsg(conv, msg) {
   if (conv[0] === 'g') for (const r of q.members.all(conv)) uids.add(r.user_id);
   else { const [, a, b] = conv.split(':'); uids.add(+a); uids.add(+b); }
   const data = JSON.stringify({ t: 'msg', msg });
+  for (const uid of uids) {
+    const s = conns.get(uid); if (!s) continue;
+    for (const ws of s) if (ws.readyState === 1) ws.send(data);
+  }
+}
+function broadcastRecall(conv, id) {
+  const uids = new Set();
+  if (conv[0] === 'g') for (const r of q.members.all(conv)) uids.add(r.user_id);
+  else { const [, a, b] = conv.split(':'); uids.add(+a); uids.add(+b); }
+  const data = JSON.stringify({ t: 'recall', conv, id });
   for (const uid of uids) {
     const s = conns.get(uid); if (!s) continue;
     for (const ws of s) if (ws.readyState === 1) ws.send(data);

@@ -168,6 +168,9 @@ body:not(.glass-on) .auth{border-radius:12px}
 .m .img{max-width:220px;max-height:220px;border-radius:12px;display:block}
 .m .fichip{display:flex;align-items:center;gap:8px;background:var(--panel2);padding:10px 14px;border-radius:12px;max-width:80%}
 .m.me .fichip{background:var(--accent)}
+.m .bub.recalled{background:transparent;border:none;box-shadow:none;color:var(--sub);font-size:13px;padding:4px 8px}
+.m .bub .at-mention{color:#3d7eff;font-weight:600}
+.m.me .bub .at-mention{color:#123d1f}
 .m .fichip .ic{font-size:22px}
 .m .fichip a,.m .fichip .fn{color:inherit;text-decoration:none;min-width:0}
 .m .fichip .fn{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:150px}

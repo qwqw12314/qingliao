@@ -1,6 +1,6 @@
 // 轻聊 前端 — 单文件应用
 'use strict';
-const SERVER_VERSION = '1.6.3'; // 与 config.json app_version 同步；变更时更新此值触发老用户更新提示
+const SERVER_VERSION = '1.7.0'; // 与 config.json app_version 同步；变更时更新此值触发老用户更新提示
 const $ = s => document.querySelector(s);
 const S = {
   token: localStorage.getItem('ql_token') || null,
@@ -191,6 +191,22 @@ function handleWS(m) {
   }
   if (m.t === 'group-updated') { if (!$('#s-main').hidden) refreshMain(); return; }
   if (m.t === 'msg') { onIncoming(m.msg); return; }
+  if (m.t === 'recall') {
+    const msg = S.msgs.find(x => x.id === m.id);
+    if (msg) msg.deleted = true;
+    if (S.conv?.id === m.conv) {
+      const el = document.querySelector(`#msgs .m[data-id="${m.id}"]`);
+      if (el) {
+        const who = msg?.sender === S.me?.id ? '你' : (msg?.senderName || '对方');
+        el.innerHTML = '';
+        const bub = document.createElement('div'); bub.className = 'bub recalled';
+        bub.textContent = who + '撤回了一条消息';
+        el.append(bub);
+      }
+    }
+    if (!$('#s-main').hidden) refreshMain();
+    return;
+  }
   if (m.t === 'money') {
     // 实时到账：立即刷新余额并提示，无需退出重进
     refreshMe().then(() => {
@@ -257,6 +273,7 @@ async function refreshMain() {
 }
 function lastPreview(last) {
   if (!last) return null;
+  if (last.deleted) return (last.sender === S.me?.id ? '你' : last.senderName) + '撤回了一条消息';
   const who = last.senderName ? (last.sender === S.me?.id ? '我' : last.senderName) + '：' : '';
   if (last.type === 'text') return who + last.text;
   return who + (last.type === 'image' ? '[图片]' : '[文件] ' + (last.file?.name || ''));
@@ -636,6 +653,7 @@ async function openConv(it) {
 }
 function renderChatHead() {
   $('#chatTitle').textContent = S.conv.title;
+  $('#btnAt').style.display = S.conv.kind === 'group' ? '' : 'none';
   const acts = $('#chatActions'); acts.innerHTML = '';
   const peer = S.conv.peer;
   if (peer && peer.isOfficial) {
@@ -693,13 +711,23 @@ function appendMsgEl(msg, initial) {
   }
   const wrap = document.createElement('div');
   wrap.className = 'm ' + (msg.sender === S.me?.id ? 'me' : '');
+  wrap.dataset.id = msg.id;
   if (msg.sender !== S.me?.id && S.conv && S.conv.kind === 'group' && !initial) {
     const who = document.createElement('div'); who.className = 'who'; who.textContent = msg.senderName;
     wrap.append(who);
   }
   let body;
+  if (msg.deleted) {
+    body = document.createElement('div'); body.className = 'bub recalled';
+    body.textContent = (msg.sender === S.me?.id ? '你' : (msg.senderName || '对方')) + '撤回了一条消息';
+    wrap.append(body);
+    const ts = document.createElement('div'); ts.className = 'ts'; ts.textContent = fmtTime(msg.ts);
+    wrap.append(ts);
+    box.append(wrap);
+    return;
+  }
   if (msg.type === 'text') {
-    body = document.createElement('div'); body.className = 'bub'; body.textContent = msg.text;
+    body = document.createElement('div'); body.className = 'bub'; body.innerHTML = renderRichText(msg.text);
   } else if (msg.type === 'image') {
     body = document.createElement('a'); body.className = 'fichip'; body.href = fileUrl(msg.file.id); body.target = '_blank';
     body.innerHTML = `<img class="img" src="${fileUrl(msg.file.id)}" alt="" loading="lazy">`;
@@ -731,7 +759,36 @@ function appendMsgEl(msg, initial) {
   wrap.append(body);
   const ts = document.createElement('div'); ts.className = 'ts'; ts.textContent = fmtTime(msg.ts);
   wrap.append(ts);
+  bindMsgMenu(wrap, msg);
   box.append(wrap);
+}
+// 消息长按 / 右键菜单
+function bindMsgMenu(wrap, msg) {
+  const show = e => { e.preventDefault(); showMsgMenu(msg); };
+  wrap.addEventListener('contextmenu', show);
+  let timer = null;
+  wrap.addEventListener('touchstart', () => { timer = setTimeout(() => showMsgMenu(msg), 500); });
+  wrap.addEventListener('touchend', () => clearTimeout(timer));
+  wrap.addEventListener('touchmove', () => clearTimeout(timer));
+}
+function showMsgMenu(msg) {
+  const isMine = msg.sender === S.me?.id;
+  const canRecall = isMine && !msg.deleted && (Date.now() - msg.ts < 120000);
+  const rows = [];
+  if (msg.type === 'text' && !msg.deleted) rows.push(`<button id="mm-copy" class="wx-row">📋 复制</button>`);
+  if (canRecall) rows.push(`<button id="mm-recall" class="wx-row">↩️ 撤回</button>`);
+  if (!rows.length) { qtoast('没有可用的操作'); return; }
+  const c = openModal(`<h3>消息操作</h3><div class="wx-group">${rows.join('')}</div>`);
+  const cp = $('#mm-copy'); if (cp) cp.onclick = () => { closeModal(); copyText(msg.text); };
+  const rc = $('#mm-recall'); if (rc) rc.onclick = () => { closeModal(); recallMsg(msg.id); };
+}
+function copyText(t) {
+  try { navigator.clipboard.writeText(t).then(() => qtoast('已复制')).catch(() => qtoast('复制失败')); }
+  catch (e) { qtoast('复制失败'); }
+}
+async function recallMsg(id) {
+  try { await post('/api/messages/recall', { id }); qtoast('已撤回'); }
+  catch (e) { alert(e.message || '撤回失败'); }
 }
 function scrollBottom(instant) {
   const m = $('#msgs');
@@ -775,6 +832,24 @@ function sendText() {
     .catch(e => alert('发送失败：' + e.message));
 }
 $('#btnSend').onclick = sendText;
+$('#btnAt').onclick = atMember;
+// @ 群成员：弹选人，插入 @昵称
+function atMember() {
+  const members = S.conv?.group?.members || [];
+  if (!members.length) { qtoast('暂无群成员'); return; }
+  const rows = members.map(u => `<button class="wx-row at-item" data-name="${escapeHtml(u.nickname || '')}">👤 ${escapeHtml(u.nickname || '')}</button>`).join('');
+  const c = openModal(`<h3>提到成员</h3><div class="wx-group" style="max-height:50vh;overflow-y:auto">${rows}</div>`);
+  c.querySelectorAll('.at-item').forEach(b => b.onclick = () => {
+    closeModal();
+    const inp = $('#msgInput');
+    inp.value += '@' + b.dataset.name + ' ';
+    inp.focus();
+  });
+}
+// 富文本：高亮 @昵称
+function renderRichText(text) {
+  return escapeHtml(text).replace(/@([\w\u4e00-\u9fa5]+)/g, '<span class="at-mention">@$1</span>');
+}
 $('#msgInput').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) sendText(); };
 $('#filePick').onchange = async e => {
   const f = e.target.files?.[0]; e.target.value = '';
